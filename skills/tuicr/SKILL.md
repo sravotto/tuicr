@@ -303,6 +303,37 @@ comments in later reads. Remove a misplaced comment with
 `tuicr review delete --session <slug> --comment-id <id>`, then add it on a
 line the diff shows.
 
+## Draft GitHub Thread Replies
+
+Replies to existing PR review threads are GitHub-only (`gh:` slugs). The user
+reviews and posts them from tuicr with `:submit`; you only draft.
+
+`--reply-to` needs an existing PR session: have tuicr open on the PR (launch
+it in a split pane as above) or a saved session, or the slug will not resolve.
+
+1. Read the user's markdown export. Each unresolved thread prints a
+   `thread: <id>` line (outdated ones are marked `(outdated)`), with unposted
+   drafts listed under it as `- @author (draft[, resolve on post]) - text`.
+2. Run `tuicr review comments --session <slug>` first. Replies appear with
+   `kind: "thread_reply"`, `thread_id` and `resolve_on_post`; skip any thread
+   that already has your draft.
+3. Add one reply per thread:
+
+   ```bash
+   tuicr review add --session gh:owner/repo/pr/N \
+     --reply-to <thread-id> [--resolve] --username "Codex" \
+     "Fixed by extracting the helper."
+   ```
+
+   `--resolve` resolves the thread when the reply is posted; use it only for
+   threads the change fully addresses. The user can toggle it in tuicr (`t` or
+   `:resolve`), edit with `i`, or delete with `dd`.
+4. Remove a mistaken draft with
+   `tuicr review delete --session <slug> --comment-id <id>`.
+
+Do not cite a fixup commit SHA in a reply unless the replies will be posted
+before autosquash; describe the change instead.
+
 ## Wrapper Export Output
 
 When the user exports on exit, the tmux, Zellij, and Herdr wrappers print the
