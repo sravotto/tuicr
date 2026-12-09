@@ -59,6 +59,15 @@ review body. Comments on a commit message cannot be posted inline, so they go in
 it back (`gh pr ready --undo`). Both ask for confirmation first, since marking ready notifies
 reviewers. On success the PR info panel and the `:prs` list drop or show `[draft]` without a reload.
 
+Reply drafts to existing threads (`tuicr review add --reply-to`) go out in the same review, so
+reviewers get one notification. tuicr creates the review pending, adds each reply, then publishes
+it; with resolve on post set, the thread is resolved after publishing, and a failed resolve is
+reported without failing the submit. `:submit draft` adds the replies to the pending review and
+neither publishes nor resolves. If a reply or the publish fails, tuicr deletes the pending review
+and everything stays a local draft. The confirm modal lists each reply with its thread, and refuses
+the submit when a reply targets a thread that is not on the pull request. An older tuicr build
+drops unposted reply drafts when it saves the session.
+
 ## Existing comments
 
 Unresolved review threads from GitHub show inline in the diff. `:comments all` also shows

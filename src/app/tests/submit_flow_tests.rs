@@ -952,6 +952,7 @@ fn make_in_flight(
         repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 125,
         started_at: Instant::now(),
+        replies: Vec::new(),
     }
 }
 
@@ -994,7 +995,7 @@ fn should_mark_reviewed_commits_after_successful_submit() {
     let in_flight = make_in_flight(SubmitEvent::Comment, &[], "deadbeef02", 0);
     let response = make_response(123, "https://example.com/r", "COMMENTED");
 
-    app.finish_pr_submit(in_flight, Ok(response));
+    app.finish_pr_submit(in_flight, Ok(response), None);
 
     assert!(!app.is_commit_reviewed_by_viewer(0));
     assert!(app.is_commit_reviewed_by_viewer(1));
@@ -1013,7 +1014,7 @@ fn should_not_mark_reviewed_commits_after_draft_submit() {
     let in_flight = make_in_flight(SubmitEvent::Draft, &[], "abcdef0123", 0);
     let response = make_response(123, "https://example.com/r", "PENDING");
 
-    app.finish_pr_submit(in_flight, Ok(response));
+    app.finish_pr_submit(in_flight, Ok(response), None);
 
     assert!(!app.is_commit_reviewed_by_viewer(0));
     assert!(!app.is_commit_reviewed_by_viewer(1));
@@ -1034,7 +1035,7 @@ fn should_flip_comments_to_submitted_and_stamp_review_id_on_success() {
     );
     let response = make_response(987654, "https://example.com/r", "COMMENTED");
     // when
-    app.apply_submit_success(&in_flight, &response);
+    app.apply_submit_success(&in_flight, &response, &[]);
     // then — the comment stays visible but is locked; remote_review_id set
     let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
     let saved = &review.line_comments.get(&11).unwrap()[0];
@@ -1052,7 +1053,7 @@ fn should_flip_comments_to_pushed_draft_for_draft_submission() {
     let in_flight = make_in_flight(SubmitEvent::Draft, &[comment_id.as_str()], "abcdef0123", 0);
     let response = make_response(42, "https://example.com/r", "PENDING");
     // when
-    app.apply_submit_success(&in_flight, &response);
+    app.apply_submit_success(&in_flight, &response, &[]);
     // then
     let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
     let saved = &review.line_comments.get(&11).unwrap()[0];
@@ -1073,7 +1074,7 @@ fn should_only_flip_comments_whose_ids_were_submitted() {
     let in_flight = make_in_flight(SubmitEvent::Comment, &[target_id.as_str()], "abcdef0123", 0);
     let response = make_response(1, "u", "COMMENTED");
     // when
-    app.apply_submit_success(&in_flight, &response);
+    app.apply_submit_success(&in_flight, &response, &[]);
     // then — only the target id moved to Submitted; the other stays a LocalDraft
     let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
     let comments = review.line_comments.get(&11).unwrap();
@@ -1097,7 +1098,7 @@ fn should_flip_review_level_comments_on_submit_success() {
     in_flight.review_comment_ids = vec![review_comment_id.clone()];
     let response = make_response(55, "u", "COMMENTED");
     // when
-    app.apply_submit_success(&in_flight, &response);
+    app.apply_submit_success(&in_flight, &response, &[]);
     // then — review-level comments locked too, since they went out in the body
     let saved = app
         .session
@@ -1121,7 +1122,7 @@ fn should_flip_summary_bound_unmappable_comments_on_submit_success() {
     in_flight.summary_comment_ids = vec![summary_id.clone()];
     let response = make_response(77, "u", "COMMENTED");
     // when
-    app.apply_submit_success(&in_flight, &response);
+    app.apply_submit_success(&in_flight, &response, &[]);
     // then
     let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
     let saved = &review.line_comments.get(&11).unwrap()[0];
@@ -1206,7 +1207,7 @@ fn should_still_show_draft_submitted_comments_after_refetch_prunes_them() {
     app.session.review_comments.push(comment);
     let mut in_flight = make_in_flight(SubmitEvent::Draft, &[], "abcdef0123", 0);
     in_flight.review_comment_ids = vec![comment_id];
-    app.apply_submit_success(&in_flight, &make_response(42, "u", "PENDING"));
+    app.apply_submit_success(&in_flight, &make_response(42, "u", "PENDING"), &[]);
     assert_eq!(
         app.session.review_comments[0].lifecycle_state,
         CommentLifecycleState::PushedDraft
@@ -1268,7 +1269,7 @@ fn should_emit_success_message_with_review_id_and_counts_for_published_submit() 
     );
     let response = make_response(123456, "https://example.com/r", "COMMENTED");
     // when
-    app.finish_pr_submit(in_flight, Ok(response));
+    app.finish_pr_submit(in_flight, Ok(response), None);
     // then
     let msg = app.message.as_ref().expect("info message");
     assert_eq!(msg.message_type, MessageType::Info);
@@ -1291,7 +1292,7 @@ fn should_emit_draft_message_with_pr_url_for_draft_submit() {
         "PENDING",
     );
     // when
-    app.finish_pr_submit(in_flight, Ok(response));
+    app.finish_pr_submit(in_flight, Ok(response), None);
     // then
     let msg = app.message.as_ref().expect("info message");
     assert!(msg.content.contains("Pushed pending GitHub review #999"));
@@ -1320,6 +1321,7 @@ fn should_keep_comments_as_local_draft_on_submit_failure() {
     app.finish_pr_submit(
         in_flight,
         Err("Cannot submit review: GitHub token lacks pull request write permission.".to_string()),
+        None,
     );
     // then — the comment is still LocalDraft and editable
     let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
@@ -1343,6 +1345,7 @@ fn deliver_submit_result(app: &mut App, in_flight: SubmitInFlightState, review_i
         head_sha: in_flight.head_sha_snapshot.clone(),
         result: Ok(make_response(review_id, "u", "COMMENTED")),
         partial: Default::default(),
+        replies: None,
     })
     .unwrap();
     app.poll_pr_submit_events();
@@ -1430,6 +1433,7 @@ fn should_apply_result_via_poll_when_head_sha_matches() {
         head_sha: "abcdef0123".to_string(),
         result: Ok(make_response(123, "u", "COMMENTED")),
         partial: Default::default(),
+        replies: None,
     })
     .unwrap();
     drop(tx);
@@ -1465,7 +1469,7 @@ fn should_lock_file_level_comment_via_submit_success() {
     );
     let response = make_response(7, "u", "COMMENTED");
     // when
-    app.apply_submit_success(&in_flight, &response);
+    app.apply_submit_success(&in_flight, &response, &[]);
     // then
     let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
     assert_eq!(
@@ -1925,6 +1929,7 @@ fn should_lock_comments_that_posted_before_the_submit_failed() {
             body_posted: true,
             comment_ids: vec![posted_id],
         },
+        replies: None,
     })
     .unwrap();
     drop(tx);
@@ -2092,6 +2097,7 @@ fn fail_submit_with(app: &mut App, in_flight: SubmitInFlightState, partial: Subm
         head_sha: "abcdef0123".to_string(),
         result: Err("HTTP 500".to_string()),
         partial,
+        replies: None,
     })
     .unwrap();
     drop(tx);
@@ -2803,4 +2809,237 @@ fn should_drop_a_draft_state_failure_for_a_pr_that_is_no_longer_open() {
     app.poll_pr_draft_state_events();
     assert!(app.pr_draft_state_rx.is_none());
     assert!(app.message.is_none());
+}
+
+fn remote_thread(
+    id: &str,
+    comment_ids: &[&str],
+) -> crate::forge::remote_comments::RemoteReviewThread {
+    crate::forge::remote_comments::RemoteReviewThread {
+        id: id.to_string(),
+        path: "src/lib.rs".to_string(),
+        line: Some(11),
+        side: crate::forge::remote_comments::RemoteCommentSide::Right,
+        is_resolved: false,
+        is_outdated: false,
+        comments: comment_ids
+            .iter()
+            .map(|cid| crate::forge::remote_comments::RemoteReviewComment {
+                id: (*cid).to_string(),
+                author: Some("bob".to_string()),
+                body: "root".to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    }
+}
+
+/// Adds a reply draft to `thread_id` and returns its comment id.
+fn add_reply(app: &mut App, thread_id: &str, resolve: bool) -> String {
+    let reply = crate::model::ThreadReply::new(thread_id, "Fixed.", "agent", resolve);
+    let id = reply.comment.id.clone();
+    app.session.thread_replies.push(reply);
+    id
+}
+
+fn reply_post(comment_id: &str, thread_id: &str) -> crate::forge::submit::ThreadReplyPost {
+    crate::forge::submit::ThreadReplyPost {
+        comment_id: comment_id.to_string(),
+        thread_id: thread_id.to_string(),
+        body: "Fixed.".to_string(),
+        resolve: true,
+    }
+}
+
+#[test]
+fn should_include_replies_in_submit_state() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.forge_review_threads = vec![remote_thread("T1", &["C1"])];
+    add_line_comment(
+        &mut app,
+        "src/lib.rs",
+        11,
+        line_comment(LineSide::New, Some(11), None),
+    );
+    let reply_id = add_reply(&mut app, "T1", true);
+    let mut sent = crate::model::ThreadReply::new("T1", "Old.", "agent", false);
+    sent.comment.lifecycle_state = CommentLifecycleState::Submitted;
+    app.session.thread_replies.push(sent);
+
+    app.start_submit(SubmitEvent::Comment);
+
+    let state = app.submit_state.as_ref().expect("submit state");
+    assert_eq!(state.mappable.len(), 1);
+    assert_eq!(state.replies, vec![reply_post(&reply_id, "T1")]);
+}
+
+#[test]
+fn should_submit_only_replies() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.forge_review_threads = vec![remote_thread("T1", &["C1"])];
+    add_reply(&mut app, "T1", false);
+
+    app.start_submit(SubmitEvent::Comment);
+
+    assert_eq!(app.input_mode, InputMode::SubmitConfirm);
+    let state = app.submit_state.as_ref().expect("submit state");
+    assert!(state.mappable.is_empty());
+    assert_eq!(state.replies.len(), 1);
+}
+
+#[test]
+fn should_block_submit_for_reply_to_missing_thread() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.forge_review_threads = vec![remote_thread("T1", &["C1"])];
+    add_reply(&mut app, "T1", false);
+    add_reply(&mut app, "GONE", false);
+
+    app.start_submit(SubmitEvent::Comment);
+
+    assert_nothing_to_submit(&app);
+    let msg = app.message.as_ref().expect("warning");
+    assert_eq!(msg.message_type, MessageType::Warning);
+    assert_eq!(
+        msg.content,
+        "Cannot submit: 1 reply draft(s) target threads not on this PR"
+    );
+}
+
+#[test]
+fn should_keep_replies_under_narrowed_commit_selection() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.pr_commits = vec![pr_commit("abcdef0123"), pr_commit("deadbeef02")];
+    app.review_commits = app
+        .pr_commits
+        .iter()
+        .map(pr_commit_to_commit_info)
+        .collect();
+    app.commit_selection_range = Some((1, 1));
+    app.forge_review_threads = vec![remote_thread("T1", &["C1"])];
+    let mut reply = crate::model::ThreadReply::new("T1", "Fixed.", "agent", false);
+    reply.comment.commit_id = Some("abcdef0123".to_string());
+    assert!(!app.comment_visible(&reply.comment));
+    app.session.thread_replies.push(reply);
+
+    app.start_submit(SubmitEvent::Comment);
+
+    let state = app.submit_state.as_ref().expect("submit state");
+    assert_eq!(state.replies.len(), 1);
+}
+
+#[test]
+fn should_lock_replies_with_remote_ids_on_success() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let reply_id = add_reply(&mut app, "T1", true);
+    let mut in_flight = make_in_flight(SubmitEvent::Comment, &[], "abcdef0123", 0);
+    in_flight.replies = vec![reply_post(&reply_id, "T1")];
+
+    app.finish_pr_submit(
+        in_flight,
+        Ok(make_response(1001, "u", "COMMENTED")),
+        Some((vec![(reply_id.clone(), "PRRC_9".to_string())], Vec::new())),
+    );
+
+    let reply = &app.session.thread_replies[0].comment;
+    assert_eq!(reply.lifecycle_state, CommentLifecycleState::Submitted);
+    assert_eq!(reply.remote_review_id.as_deref(), Some("1001"));
+    assert_eq!(reply.remote_comment_id.as_deref(), Some("PRRC_9"));
+    let msg = app.message.as_ref().expect("info message");
+    assert_eq!(msg.message_type, MessageType::Info);
+    assert!(
+        msg.content
+            .contains("Submitted GitHub review #1001: 0 inline, 0 moved to summary, 1 replies"),
+        "{}",
+        msg.content
+    );
+}
+
+#[test]
+fn should_warn_on_resolve_failures() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let reply_id = add_reply(&mut app, "T1", true);
+    let mut in_flight = make_in_flight(SubmitEvent::Comment, &[], "abcdef0123", 0);
+    in_flight.replies = vec![reply_post(&reply_id, "T1")];
+
+    app.finish_pr_submit(
+        in_flight,
+        Ok(make_response(1001, "u", "COMMENTED")),
+        Some((
+            vec![(reply_id, "PRRC_9".to_string())],
+            vec!["T1".to_string()],
+        )),
+    );
+
+    assert!(app.session.thread_replies[0].comment.is_locked());
+    let msg = app.message.as_ref().expect("warning");
+    assert_eq!(msg.message_type, MessageType::Warning);
+    assert_eq!(msg.content, "Submitted, but could not resolve 1 thread(s)");
+}
+
+#[test]
+fn should_leave_replies_local_on_failure() {
+    // given a failure that reports the body as posted, as a multi-request forge would
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let reply_id = add_reply(&mut app, "T1", false);
+    let mut in_flight = make_in_flight(SubmitEvent::Comment, &[], "abcdef0123", 0);
+    in_flight.replies = vec![reply_post(&reply_id, "T1")];
+
+    fail_submit_with(
+        &mut app,
+        in_flight,
+        SubmitReceipts {
+            body_posted: true,
+            comment_ids: Vec::new(),
+        },
+    );
+
+    let reply = &app.session.thread_replies[0].comment;
+    assert_eq!(reply.lifecycle_state, CommentLifecycleState::LocalDraft);
+    assert!(reply.remote_review_id.is_none());
+    assert_eq!(
+        app.message.as_ref().expect("error").message_type,
+        MessageType::Error
+    );
+}
+
+#[test]
+fn should_prune_reply_once_fetched_thread_contains_it() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let mut posted = crate::model::ThreadReply::new("T1", "Fixed.", "agent", false);
+    posted.comment.lifecycle_state = CommentLifecycleState::Submitted;
+    posted.comment.remote_comment_id = Some("PRRC_9".to_string());
+    app.session.thread_replies.push(posted);
+    add_reply(&mut app, "T1", false);
+
+    deliver_matching_pr_threads_event(
+        &mut app,
+        Ok(vec![remote_thread("T1", &["C1", "PRRC_9"])]),
+        Ok(Vec::new()),
+    );
+    app.poll_pr_threads_events();
+
+    assert_eq!(app.session.thread_replies.len(), 1);
+    assert!(!app.session.thread_replies[0].comment.is_locked());
+}
+
+#[test]
+fn should_keep_pushed_reply_until_seen() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let mut pushed = crate::model::ThreadReply::new("T1", "Fixed.", "agent", false);
+    pushed.comment.lifecycle_state = CommentLifecycleState::PushedDraft;
+    pushed.comment.remote_comment_id = Some("PRRC_9".to_string());
+    app.session.thread_replies.push(pushed);
+
+    deliver_matching_pr_threads_event(
+        &mut app,
+        Ok(vec![remote_thread("T1", &["C1"])]),
+        Ok(Vec::new()),
+    );
+    app.poll_pr_threads_events();
+
+    assert_eq!(app.session.thread_replies.len(), 1);
+    assert_eq!(
+        app.session.thread_replies[0].comment.lifecycle_state,
+        CommentLifecycleState::PushedDraft
+    );
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::comment::{Comment, LineSide};
 use super::diff_types::{DiffFile, FileStatus};
 use super::thread_reply::ThreadReply;
-use crate::forge::remote_comments::PrCommentsVisibility;
+use crate::forge::remote_comments::{PrCommentsVisibility, RemoteReviewThread};
 use crate::forge::traits::PrSessionKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -454,6 +454,23 @@ impl ReviewSession {
             .iter()
             .enumerate()
             .filter(move |(_, reply)| reply.thread_id == thread_id)
+    }
+
+    /// Drops locked replies once a fetched thread shows them; until then they
+    /// are the only copy (G5).
+    pub fn prune_posted_replies(&mut self, threads: &[RemoteReviewThread]) {
+        let seen: std::collections::HashSet<&str> = threads
+            .iter()
+            .flat_map(|thread| thread.comments.iter().map(|c| c.id.as_str()))
+            .collect();
+        self.thread_replies.retain(|reply| {
+            !reply.comment.is_locked()
+                || !reply
+                    .comment
+                    .remote_comment_id
+                    .as_deref()
+                    .is_some_and(|id| seen.contains(id))
+        });
     }
 
     pub fn comment_count(&self) -> usize {

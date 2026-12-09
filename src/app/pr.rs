@@ -1412,6 +1412,8 @@ impl App {
                 }
                 if !had_error {
                     self.prune_locked_comments();
+                    self.session
+                        .prune_posted_replies(&self.forge_review_threads);
                     let _ = self.save_current_session_merging_external();
                 }
                 self.rebuild_annotations();
@@ -1862,6 +1864,8 @@ impl App {
         }
         if fetched {
             self.prune_locked_comments();
+            self.session
+                .prune_posted_replies(&self.forge_review_threads);
         }
         self.rebuild_annotations();
         Ok(())

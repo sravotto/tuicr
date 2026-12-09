@@ -834,6 +834,8 @@ pub struct SubmitState {
     /// instead of routing through `SubmitConfirm`. Set by the action-picker
     /// path; left `false` for explicit `:submit <event>` invocations.
     pub skip_confirm: bool,
+    /// Unlocked thread reply drafts, posted inside the same review.
+    pub replies: Vec<crate::forge::submit::ThreadReplyPost>,
 }
 
 /// Event options shown in the bare-`:submit` action picker, in display
@@ -1051,7 +1053,13 @@ pub struct SubmitInFlightState {
     pub repository: crate::forge::traits::ForgeRepository,
     pub pr_number: u64,
     pub started_at: Instant,
+    /// Thread replies sent with the review.
+    pub replies: Vec<crate::forge::submit::ThreadReplyPost>,
 }
+
+/// (local comment id, remote comment id) per posted reply, and the thread ids
+/// whose resolve failed.
+pub type SubmitReplyOutcome = (Vec<(String, String)>, Vec<String>);
 
 /// Result delivered from the create-review background thread.
 #[derive(Debug)]
@@ -1063,6 +1071,8 @@ pub enum PrSubmitEvent {
         result: std::result::Result<crate::forge::traits::GhCreateReviewResponse, String>,
         /// What a failed submit had already posted (empty on success).
         partial: crate::forge::traits::SubmitReceipts,
+        /// Reply ids and unresolved thread ids; `None` when no replies were sent.
+        replies: Option<SubmitReplyOutcome>,
     },
 }
 

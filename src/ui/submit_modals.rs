@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use crate::app::{App, SUBMIT_PICKER_EVENTS};
-use crate::forge::submit::{ResolverAction, SubmitEvent, UnmappableItem};
+use crate::forge::submit::{ResolverAction, SubmitEvent, ThreadReplyPost, UnmappableItem};
 use crate::ui::styles;
 use crate::ui::text_utils::wrap_spans;
 
@@ -136,7 +136,9 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
     let Some(state) = app.submit_state.as_ref() else {
         return;
     };
-    let area = centered_rect(60, 70, modal_anchor(app, frame.area()));
+    // Reply rows carry a location and an excerpt, so they get a wider modal.
+    let width = if state.replies.is_empty() { 60 } else { 80 };
+    let area = centered_rect(width, 70, modal_anchor(app, frame.area()));
 
     frame.render_widget(Clear, area);
 
@@ -180,6 +182,13 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
         "Head: {sha}",
         sha = short_sha(&state.commit_id)
     )));
+    if !state.replies.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("Replies: {}", state.replies.len())));
+        for reply in &state.replies {
+            lines.push(Line::from(format!("  {}", describe_reply_row(app, reply))));
+        }
+    }
 
     let stale = app.submit_head_is_stale();
     if stale {
@@ -243,6 +252,41 @@ fn describe_row(app: &App, item: &UnmappableItem) -> String {
     };
     let reason = item.reason.human_label();
     format!("{path} {type_tag}{preview}{ellipsis}  ({reason})")
+}
+
+/// Location, root author and excerpt of the replied thread, plus the reply's flags.
+fn describe_reply_row(app: &App, reply: &ThreadReplyPost) -> String {
+    let Some(thread) = app
+        .forge_review_threads
+        .iter()
+        .find(|thread| thread.id == reply.thread_id)
+    else {
+        return format!("thread {} not found", reply.thread_id);
+    };
+    let location = match thread.line {
+        Some(line) => format!("{}:{line}", thread.path),
+        None => thread.path.clone(),
+    };
+    let root = thread.root();
+    let author = root.and_then(|c| c.author.as_deref()).unwrap_or("unknown");
+    let first_line = root.and_then(|c| c.body.lines().next()).unwrap_or_default();
+    let excerpt: String = first_line.chars().take(40).collect();
+    let ellipsis = if first_line.chars().count() > 40 {
+        "…"
+    } else {
+        ""
+    };
+    let outdated = if thread.is_outdated {
+        "  (outdated)"
+    } else {
+        ""
+    };
+    let resolve = if reply.resolve {
+        "  resolve on post"
+    } else {
+        ""
+    };
+    format!("{location}   → @{author}  \"{excerpt}{ellipsis}\"{outdated}{resolve}")
 }
 
 fn body_summary_label(app: &App, moved_count: usize) -> String {
@@ -518,6 +562,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let text = buffer_text(&draw_resolver(&app));
         assert!(text.contains("> [x] Move to summary  file11.rs"), "{text}");
@@ -551,6 +596,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_resolver(&app);
         let text = buffer_text(&buffer);
@@ -598,6 +644,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let text = buffer_text(&draw_resolver(&app));
         // The emoji spans two cells, so the buffer reads back with padding.
@@ -626,6 +673,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_resolver(&app);
         let text = buffer_text(&buffer);
@@ -644,6 +692,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_confirm(&app);
         let text = buffer_text(&buffer);
@@ -655,6 +704,52 @@ mod tests {
         assert!(text.contains("[n]"));
         // No stale-head warning when current_pr_head matches
         assert!(!text.contains("Warning: this review targets"));
+    }
+
+    #[test]
+    fn confirm_lists_replies_with_thread_root_and_flags() {
+        use crate::forge::remote_comments::{
+            RemoteCommentSide, RemoteReviewComment, RemoteReviewThread,
+        };
+        let mut app = make_pr_app();
+        app.forge_review_threads = vec![RemoteReviewThread {
+            id: "PRRT_3".to_string(),
+            path: "src/greet.rs".to_string(),
+            line: Some(1),
+            side: RemoteCommentSide::Right,
+            is_resolved: false,
+            is_outdated: true,
+            comments: vec![RemoteReviewComment {
+                id: "C3".to_string(),
+                author: Some("carol".to_string()),
+                body: "add a test for the error path\nsecond line".to_string(),
+                ..Default::default()
+            }],
+        }];
+        app.submit_state = Some(SubmitState {
+            event: SubmitEvent::Comment,
+            mappable: Vec::new(),
+            unmappable: Vec::new(),
+            resolver_choices: Vec::new(),
+            resolver_cursor: 0,
+            commit_id: "abcdef0123".to_string(),
+            base_commit_id: None,
+            skip_confirm: false,
+            replies: vec![ThreadReplyPost {
+                comment_id: "r1".to_string(),
+                thread_id: "PRRT_3".to_string(),
+                body: "Added.".to_string(),
+                resolve: true,
+            }],
+        });
+        let text = buffer_text(&draw_confirm(&app));
+        assert!(text.contains("Replies: 1"), "{text}");
+        assert!(
+            text.contains(
+                "src/greet.rs:1   → @carol  \"add a test for the error path\"  (outdated)  resolve on post"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -685,6 +780,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_confirm(&app);
         let text = buffer_text(&buffer);
@@ -706,6 +802,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_confirm(&app);
         let text = buffer_text(&buffer);
@@ -728,6 +825,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_confirm(&app);
         let text = buffer_text(&buffer);
@@ -765,6 +863,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         let buffer = draw_confirm(&app);
         let text = buffer_text(&buffer);
@@ -789,6 +888,7 @@ mod tests {
             commit_id: "abcdef0123".to_string(),
             base_commit_id: None,
             skip_confirm: false,
+            replies: Vec::new(),
         });
         app
     }

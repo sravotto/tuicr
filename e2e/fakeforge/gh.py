@@ -3,7 +3,8 @@
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
 E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core),
-E2E_BASE_OID / E2E_HEAD_OID (PR SHAs that a local repo holds), E2E_DIFF_TOO_LARGE=1 (GitHub refuses the PR diff).
+E2E_BASE_OID / E2E_HEAD_OID (PR SHAs that a local repo holds), E2E_DIFF_TOO_LARGE=1 (GitHub refuses the PR diff),
+E2E_REPLY_FAIL=1 (thread reply mutation fails).
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ EMPTY_METADATA = {
     }
 }
 REVIEW_CREATED = (
-    '{"id": 1001, "html_url": "https://github.com/octo/demo/pull/1#pullrequestreview-1001", "state": "COMMENTED"}'
+    '{"id": 1001, "node_id": "PRR_1001", "html_url": "https://github.com/octo/demo/pull/1#pullrequestreview-1001",'
+    ' "state": "COMMENTED"}'
 )
 
 
@@ -96,21 +98,28 @@ def pr_list(f: Fake) -> None:
     f.out(json.dumps(rows[:limit]) + "\n")
 
 
-def data_calls_so_far(f: Fake) -> int:
-    """Number of PR data calls (files/commits/diff) already logged: drives E2E_HEAD_MODE."""
-    n = 0
+def logged_argvs(f: Fake) -> list[list[str]]:
+    """argv of every call already logged, this one included."""
+    out = []
     if f.log and os.path.exists(f.log):
         for line in open(f.log):
             try:
-                a = json.loads(line)["argv"]
+                out.append(json.loads(line)["argv"])
             except Exception:
                 continue
-            if any(
-                x.startswith(("repos/octo/demo/pulls/1/files", "repos/octo/demo/pulls/1/commits"))
-                or x in ("pulls/1/files", "pulls/1/commits")
-                for x in a
-            ) or a[:2] == ["pr", "diff"]:
-                n += 1
+    return out
+
+
+def data_calls_so_far(f: Fake) -> int:
+    """Number of PR data calls (files/commits/diff) already logged: drives E2E_HEAD_MODE."""
+    n = 0
+    for a in logged_argvs(f):
+        if any(
+            x.startswith(("repos/octo/demo/pulls/1/files", "repos/octo/demo/pulls/1/commits"))
+            or x in ("pulls/1/files", "pulls/1/commits")
+            for x in a
+        ) or a[:2] == ["pr", "diff"]:
+            n += 1
     return n
 
 
@@ -141,6 +150,13 @@ def fixture_name(rel: str) -> str:
 
 def graphql(f: Fake, fields: dict[str, str]) -> None:
     q = fields.get("query", "")
+    if "addPullRequestReviewThreadReply" in q:
+        if os.environ.get("E2E_REPLY_FAIL"):
+            f.fail("simulated network failure")
+        n = sum(1 for c in logged_argvs(f) if any("addPullRequestReviewThreadReply" in a for a in c))
+        f.out(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": f"PRRC_reply_{n}"}}}}) + "\n")
+    if "resolveReviewThread" in q:
+        f.out(json.dumps({"data": {"resolveReviewThread": {"thread": {"id": fields.get("threadId")}}}}) + "\n")
     if "committedDate" in q:
         repo = {
             f"pr{n}": {"commits": {"nodes": [{"commit": {"committedDate": "2026-01-02T03:04:05Z"}}]}}
@@ -172,6 +188,10 @@ def rest(f: Fake, endpoint: str) -> None:
     method = f.flag("--method")
     if method == "POST" and re.fullmatch(r"pulls/\d+/reviews", path):
         f.serve("review_created.json", REVIEW_CREATED)
+    if method == "POST" and re.fullmatch(r"pulls/\d+/reviews/\d+/events", path):
+        f.out(json.dumps(dict(json.loads(REVIEW_CREATED), state="COMMENTED")) + "\n")
+    if method == "DELETE" and re.fullmatch(r"pulls/\d+/reviews/\d+", path):
+        f.out("{}\n")
     if method not in (None, "GET"):
         f.unexpected(f"unexpected {method} to {path}")
     base, _, query = path.partition("?")

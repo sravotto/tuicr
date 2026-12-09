@@ -24,8 +24,8 @@ impl App {
         skip_confirm: bool,
     ) {
         use crate::forge::submit::{
-            CommentAnchor, InlineComment, ResolverAction, SubmitContext, UnmappableItem,
-            UnmappableReason, map_comment,
+            CommentAnchor, InlineComment, ResolverAction, SubmitContext, ThreadReplyPost,
+            UnmappableItem, UnmappableReason, map_comment,
         };
 
         let DiffSource::PullRequest(pr) = &self.diff_source else {
@@ -149,6 +149,41 @@ impl App {
             }
         }
 
+        // Replies are not commit-scoped, so `comment_visible` does not apply.
+        let replies: Vec<ThreadReplyPost> = if self
+            .forge_kind()
+            .is_some_and(|kind| kind.supports_thread_replies())
+        {
+            self.session
+                .thread_replies
+                .iter()
+                .filter(|reply| !reply.comment.is_locked())
+                .map(|reply| ThreadReplyPost {
+                    comment_id: reply.comment.id.clone(),
+                    thread_id: reply.thread_id.clone(),
+                    body: reply.comment.content.clone(),
+                    resolve: reply.resolve_on_post,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let orphaned = replies
+            .iter()
+            .filter(|reply| {
+                !self
+                    .forge_review_threads
+                    .iter()
+                    .any(|thread| thread.id == reply.thread_id)
+            })
+            .count();
+        if orphaned > 0 {
+            self.set_warning(format!(
+                "Cannot submit: {orphaned} reply draft(s) target threads not on this PR"
+            ));
+            return;
+        }
+
         // Approve is the one event that's meaningful with no comments — a
         // bare "LGTM" approval. Every other event needs at least one local
         // draft comment or a review-level comment, otherwise there's
@@ -172,6 +207,7 @@ impl App {
         };
         if !bare_allowed
             && total_local_drafts == 0
+            && replies.is_empty()
             && !self.session.review_comments.iter().any(|c| !c.is_locked())
         {
             self.set_warning("Nothing to submit — no local-draft comments");
@@ -189,6 +225,7 @@ impl App {
             commit_id,
             base_commit_id,
             skip_confirm,
+            replies,
         });
 
         if has_unmappable {
@@ -383,6 +420,7 @@ impl App {
             repository: pr.key.repository.clone(),
             pr_number: pr.key.number,
             started_at: Instant::now(),
+            replies: state.replies.clone(),
         };
         self.pr_submit_state = Some(in_flight.clone());
         self.input_mode = InputMode::Normal;
@@ -400,6 +438,7 @@ impl App {
         let head_sha = in_flight.head_sha_snapshot.clone();
         let event = in_flight.event;
         let mappable = in_flight.mappable.clone();
+        let replies = in_flight.replies.clone();
         let commit_id = state.commit_id.clone();
         let base_commit_id = state.base_commit_id.clone();
         let show_pr_checks = self.show_pr_checks;
@@ -419,23 +458,34 @@ impl App {
                 pr_number,
                 pr_number.to_string(),
             );
+            let mut reply_outcome = None;
             let (result, partial) = match backend.get_pull_request(target) {
-                Ok(details) => match backend.create_review(
-                    &details,
-                    CreateReviewRequest {
+                Ok(details) => {
+                    let request = CreateReviewRequest {
                         event,
                         commit_id: &commit_id,
                         base_commit_id: base_commit_id.as_deref(),
                         body: &body,
                         comments: &mappable,
-                    },
-                ) {
-                    Ok(response) => (Ok(response), SubmitReceipts::default()),
-                    Err(e) => {
-                        let (message, receipts) = split_partial_submit(e);
-                        (Err(message), receipts)
+                    };
+                    let created = if replies.is_empty() {
+                        backend.create_review(&details, request)
+                    } else {
+                        backend
+                            .create_review_with_replies(&details, request, &replies)
+                            .map(|outcome| {
+                                reply_outcome = Some((outcome.reply_ids, outcome.resolve_failures));
+                                outcome.review
+                            })
+                    };
+                    match created {
+                        Ok(response) => (Ok(response), SubmitReceipts::default()),
+                        Err(e) => {
+                            let (message, receipts) = split_partial_submit(e);
+                            (Err(message), receipts)
+                        }
                     }
-                },
+                }
                 Err(e) => (Err(e.to_string()), SubmitReceipts::default()),
             };
             let _ = tx.send(PrSubmitEvent::Done {
@@ -444,6 +494,7 @@ impl App {
                 head_sha,
                 result,
                 partial,
+                replies: reply_outcome,
             });
         });
         Ok(())
@@ -485,7 +536,10 @@ impl App {
         self.pr_submit_rx = None;
         let in_flight = self.pr_submit_state.take();
         let PrSubmitEvent::Done {
-            result, partial, ..
+            result,
+            partial,
+            replies,
+            ..
         } = event;
 
         // The review is already posted, so a result for a PR that is no
@@ -500,12 +554,19 @@ impl App {
             &in_flight.pr_head_sha,
         ) {
             match result {
-                Ok(response) => self.persist_submit_receipt_to_origin(&in_flight, &response),
+                Ok(response) => {
+                    let reply_ids = replies.map(|(ids, _)| ids).unwrap_or_default();
+                    self.persist_submit_receipt_to_origin(&in_flight, &response, &reply_ids)
+                }
                 // Comments that posted before the failure belong to their own
                 // PR's session too, or a retry there would post them again.
                 Err(_) => {
                     if let Some(posted) = Self::partially_posted(&in_flight, &partial) {
-                        self.persist_submit_receipt_to_origin(&posted, &Self::partial_response());
+                        self.persist_submit_receipt_to_origin(
+                            &posted,
+                            &Self::partial_response(),
+                            &[],
+                        );
                     }
                 }
             }
@@ -516,7 +577,7 @@ impl App {
         if result.is_err() {
             self.lock_partially_submitted(&in_flight, &partial);
         }
-        self.finish_pr_submit(in_flight, result);
+        self.finish_pr_submit(in_flight, result, replies);
     }
 
     /// A submit that failed midway left some comments live on the forge.
@@ -530,7 +591,7 @@ impl App {
         let Some(posted) = Self::partially_posted(in_flight, partial) else {
             return;
         };
-        self.apply_submit_success(&posted, &Self::partial_response());
+        self.apply_submit_success(&posted, &Self::partial_response(), &[]);
         let _ = self.save_current_session_merging_external();
     }
 
@@ -548,6 +609,8 @@ impl App {
                 .collect(),
             summary_comment_ids: Vec::new(),
             review_comment_ids: Vec::new(),
+            // Replies are rolled back with their review, never partially posted.
+            replies: Vec::new(),
             ..in_flight.clone()
         };
         if partial.body_posted {
@@ -593,6 +656,7 @@ impl App {
         &mut self,
         in_flight: SubmitInFlightState,
         result: std::result::Result<crate::forge::traits::GhCreateReviewResponse, String>,
+        replies: Option<SubmitReplyOutcome>,
     ) {
         use crate::forge::submit::SubmitEvent;
 
@@ -604,13 +668,18 @@ impl App {
             }
         };
 
-        self.apply_submit_success(&in_flight, &response);
+        let (reply_ids, resolve_failures) = replies.unwrap_or_default();
+        self.apply_submit_success(&in_flight, &response, &reply_ids);
 
         // Post-submit save — captures the lifecycle transitions.
         let _ = self.save_current_session_merging_external();
 
         let inline_count = in_flight.mappable.len();
         let summary_count = in_flight.moved_to_summary_count;
+        let reply_count = match in_flight.replies.len() {
+            0 => String::new(),
+            n => format!(", {n} replies"),
+        };
         let forge_name = self.forge_display_name();
         let message = match in_flight.event {
             SubmitEvent::Draft => {
@@ -620,25 +689,32 @@ impl App {
                 };
                 if pr_url.is_empty() {
                     format!(
-                        "Pushed pending {forge_name} review #{}: {} inline, {} moved to summary",
+                        "Pushed pending {forge_name} review #{}: {} inline, {} moved to summary{reply_count}",
                         response.id, inline_count, summary_count,
                     )
                 } else {
                     format!(
-                        "Pushed pending {forge_name} review #{}: {} inline, {} moved to summary — Finish it in {forge_name}: {}",
+                        "Pushed pending {forge_name} review #{}: {} inline, {} moved to summary{reply_count} — Finish it in {forge_name}: {}",
                         response.id, inline_count, summary_count, pr_url,
                     )
                 }
             }
             _ => format!(
-                "Submitted {forge_name} review #{}: {} inline, {} moved to summary",
+                "Submitted {forge_name} review #{}: {} inline, {} moved to summary{reply_count}",
                 response.id, inline_count, summary_count,
             ),
         };
         if in_flight.event != SubmitEvent::Draft {
             self.mark_pr_commits_reviewed_through(&in_flight.head_sha_snapshot);
         }
-        self.set_message(message);
+        if resolve_failures.is_empty() {
+            self.set_message(message);
+        } else {
+            self.set_warning(format!(
+                "Submitted, but could not resolve {} thread(s)",
+                resolve_failures.len()
+            ));
+        }
 
         // Refetch remote threads so the just-submitted comments appear immediately.
         self.refetch_pr_threads();
@@ -653,8 +729,9 @@ impl App {
         &mut self,
         in_flight: &SubmitInFlightState,
         response: &crate::forge::traits::GhCreateReviewResponse,
+        reply_ids: &[(String, String)],
     ) {
-        Self::apply_submit_lifecycle(&mut self.session, in_flight, response);
+        Self::apply_submit_lifecycle(&mut self.session, in_flight, response, reply_ids);
         self.rebuild_annotations();
     }
 
@@ -665,6 +742,7 @@ impl App {
         &self,
         in_flight: &SubmitInFlightState,
         response: &crate::forge::traits::GhCreateReviewResponse,
+        reply_ids: &[(String, String)],
     ) {
         let key = crate::forge::traits::PrSessionKey::new(
             in_flight.repository.clone(),
@@ -679,7 +757,7 @@ impl App {
             Some(&path),
             |latest| {
                 let mut session = latest.unwrap_or(origin);
-                Self::apply_submit_lifecycle(&mut session, in_flight, response);
+                Self::apply_submit_lifecycle(&mut session, in_flight, response, reply_ids);
                 session.updated_at = chrono::Utc::now();
                 Ok((session, ()))
             },
@@ -690,6 +768,7 @@ impl App {
         session: &mut crate::model::ReviewSession,
         in_flight: &SubmitInFlightState,
         response: &crate::forge::traits::GhCreateReviewResponse,
+        reply_ids: &[(String, String)],
     ) {
         use crate::forge::submit::SubmitEvent;
         use crate::model::comment::CommentLifecycleState;
@@ -706,9 +785,22 @@ impl App {
             .map(|c| c.comment_id.as_str())
             .chain(in_flight.summary_comment_ids.iter().map(String::as_str))
             .chain(in_flight.review_comment_ids.iter().map(String::as_str))
+            .chain(in_flight.replies.iter().map(|r| r.comment_id.as_str()))
             .collect();
         if target_ids.is_empty() {
             return;
+        }
+
+        for reply in session.thread_replies.iter_mut() {
+            let comment = &mut reply.comment;
+            if target_ids.contains(comment.id.as_str()) {
+                comment.lifecycle_state = new_state;
+                comment.remote_review_id = Some(review_id.clone());
+                comment.remote_comment_id = reply_ids
+                    .iter()
+                    .find(|(local, _)| *local == comment.id)
+                    .map(|(_, remote)| remote.clone());
+            }
         }
 
         for comment in session.review_comments.iter_mut() {
