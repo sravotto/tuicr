@@ -136,6 +136,8 @@ impl AnnotatedLine {
             | Self::ExpandedContext { .. }
             | Self::LineComment { .. }
             | Self::RemoteThreadLine { .. }
+            | Self::ThreadReplyLine { .. }
+            | Self::UnplacedReplyLine { .. }
             | Self::BinaryOrEmpty { .. }
             | Self::Spacing => None,
         }

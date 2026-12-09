@@ -475,15 +475,13 @@ pub(super) fn render_remote_threads_outside_hunks(
     app: &App,
     file: &DiffFile,
 ) {
-    let visibility = app.session.remote_comments_visibility;
     for thread_idx in app.remote_threads_outside_hunks(file) {
-        let thread = &app.forge_review_threads[thread_idx];
-        let Some(muted) = visibility.render_decision(thread) else {
+        let Some(rows) =
+            comment_panel::thread_box_lines(app, &app.forge_review_threads[thread_idx])
+        else {
             continue;
         };
-        for mut comment_line in
-            comment_panel::format_remote_thread_lines(&app.theme, thread, muted, app.forge_kind())
-        {
+        for mut comment_line in rows {
             let indicator = cursor_indicator(*line_idx, current_line_idx);
             comment_line.spans.insert(
                 0,
@@ -1427,7 +1425,6 @@ pub(super) fn append_review_comments_section<'a>(
     visible: (usize, usize),
 ) -> ReviewSectionState {
     use crate::app::InputMode;
-    use crate::forge::remote_comments::PrCommentsVisibility;
     let comment_width = panel_width.saturating_sub(1);
     let mut state = ReviewSectionState::default();
     let is_review_comment_mode =
@@ -1505,23 +1502,24 @@ pub(super) fn append_review_comments_section<'a>(
     }
 
     // General MR notes (line: None); inline threads are rendered in-diff.
-    let visibility = app.session.remote_comments_visibility;
-    if !matches!(visibility, PrCommentsVisibility::Hide) {
-        for thread in &app.forge_review_threads {
-            if thread.line.is_some() {
-                continue;
-            }
-            let Some(muted) = visibility.render_decision(thread) else {
-                continue;
-            };
-            let rows = comment_panel::format_remote_thread_lines(
-                &app.theme,
-                thread,
-                muted,
-                app.forge_kind(),
-            );
-            push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+    for thread in &app.forge_review_threads {
+        if thread.line.is_some() {
+            continue;
         }
+        let Some(rows) = comment_panel::thread_box_lines(app, thread) else {
+            continue;
+        };
+        push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+    }
+
+    for reply_idx in app.unplaced_thread_replies() {
+        let reply = &app.session.thread_replies[reply_idx];
+        let thread = app
+            .forge_review_threads
+            .iter()
+            .find(|thread| thread.id == reply.thread_id);
+        let rows = comment_panel::format_unplaced_reply_lines(&app.theme, reply, thread);
+        push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
     }
 
     if is_review_comment_mode && app.editing_comment_id.is_none() {

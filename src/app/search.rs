@@ -442,6 +442,11 @@ impl App {
                     .unwrap_or("");
                 Some(Cow::Owned(format!("{} {}", del_content, add_content)))
             }
+            AnnotatedLine::ThreadReplyLine { reply_idx, .. }
+            | AnnotatedLine::UnplacedReplyLine { reply_idx } => {
+                let reply = self.session.thread_replies.get(*reply_idx)?;
+                Some(Cow::Borrowed(reply.comment.content.as_str()))
+            }
             AnnotatedLine::RemoteThreadLine { .. }
             | AnnotatedLine::Spacing
             | AnnotatedLine::ReviewedBanner { .. } => None,

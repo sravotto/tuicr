@@ -8,6 +8,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::model::ThreadReply;
+
 /// Which side of the diff a remote comment anchors to.
 ///
 /// Mirrors GitHub's submission model: `RIGHT` is the head side (added/context
@@ -201,35 +203,55 @@ pub fn filter_threads(
         .collect()
 }
 
-/// Map every rendered thread row to the comment whose content it displays.
+/// Owner of one rendered thread row: a fetched comment, or a reply draft
+/// (`Reply(i)` indexes the caller's reply slice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadRow {
+    Comment(usize),
+    Reply(usize),
+}
+
+/// Map every rendered thread row to its owner.
 ///
-/// The final closing rule belongs to the final comment. An empty thread has
-/// only its closing rule and uses index zero; it cannot resolve to content,
-/// but retaining that row preserves annotation/render parity for malformed
-/// forge data.
+/// The final closing rule belongs to the last row's owner. An empty thread
+/// keeps its closing rule (as `Comment(0)`) so annotations and render agree
+/// even on malformed forge data.
 ///
 /// Layout (must match `ui::comment_panel::format_remote_thread_lines`):
-/// - 1 header line for the root comment (`╭─ [github @author] L42 ──`)
-/// - 1 separator line per reply (`├─ ↳ @author ──`)
-/// - 1 body line per `\n`-split line in each comment's body
+/// - 1 header line per comment and per reply draft
+/// - 1 body line per `\n`-split line of each body
 /// - 1 footer line at the end of the thread (`╰────`)
-pub fn thread_display_comment_indices(thread: &RemoteReviewThread) -> Vec<usize> {
-    let mut indices = Vec::new();
+pub fn thread_display_rows(
+    thread: &RemoteReviewThread,
+    replies: &[&ThreadReply],
+) -> Vec<ThreadRow> {
+    let mut rows = Vec::new();
     for (comment_idx, comment) in thread.comments.iter().enumerate() {
-        indices.extend(std::iter::repeat_n(
-            comment_idx,
+        rows.extend(std::iter::repeat_n(
+            ThreadRow::Comment(comment_idx),
             1 + comment.body.split('\n').count(),
         ));
     }
-    indices.push(thread.comments.len().saturating_sub(1));
-    indices
+    for (reply_idx, reply) in replies.iter().enumerate() {
+        rows.extend(std::iter::repeat_n(
+            ThreadRow::Reply(reply_idx),
+            1 + reply.comment.content.split('\n').count(),
+        ));
+    }
+    rows.push(rows.last().copied().unwrap_or(ThreadRow::Comment(0)));
+    rows
 }
 
-/// Count the number of rendered lines a thread occupies in the diff view.
-/// Uses the shared row-to-comment mapping so annotations and navigation
-/// cannot drift apart.
-pub fn thread_display_lines(thread: &RemoteReviewThread) -> usize {
-    thread_display_comment_indices(thread).len()
+/// Rendered lines of a thread box; the single row count shared by
+/// annotations, row heights and navigation.
+pub fn thread_display_lines(thread: &RemoteReviewThread, replies: &[&ThreadReply]) -> usize {
+    thread_display_rows(thread, replies).len()
+}
+
+/// Rendered lines of an unplaced reply draft; must match
+/// `ui::comment_panel::format_unplaced_reply_lines`.
+pub fn unplaced_reply_display_lines(reply: &ThreadReply) -> usize {
+    2 + reply.comment.content.split('\n').count()
 }
 
 /// Count the number of rendered lines a review summary occupies in the

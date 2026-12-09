@@ -1145,22 +1145,17 @@ impl App {
         for comment in &self.session.review_comments {
             height += Self::comment_display_lines(comment, self.diff_state.viewport_width);
         }
-        // Review-level remote threads (line: None) — must mirror the filter
-        // in `rebuild_annotations` or scroll offsets fall out of sync.
-        {
-            use crate::forge::remote_comments::{PrCommentsVisibility, thread_display_lines};
-            let visibility = self.session.remote_comments_visibility;
-            if !matches!(visibility, PrCommentsVisibility::Hide) {
-                for thread in &self.forge_review_threads {
-                    if thread.line.is_some() {
-                        continue;
-                    }
-                    if visibility.render_decision(thread).is_none() {
-                        continue;
-                    }
-                    height += thread_display_lines(thread);
-                }
+        // Review-level remote threads (line: None) and unplaced reply drafts —
+        // must mirror `rebuild_annotations` or scroll offsets fall out of sync.
+        for thread in &self.forge_review_threads {
+            if thread.line.is_none() && self.thread_render_decision(thread).is_some() {
+                height += self.thread_box_height(thread);
             }
+        }
+        for reply_idx in self.unplaced_thread_replies() {
+            height += crate::forge::remote_comments::unplaced_reply_display_lines(
+                &self.session.thread_replies[reply_idx],
+            );
         }
         if self.input_mode == InputMode::Comment
             && self.comment_is_review_level
@@ -1211,15 +1206,14 @@ impl App {
         // rebuild_annotations renderer uses the same filter, and the two must
         // emit identical row counts or scroll math goes out of sync.
         let remote_thread_rows: HashMap<(u32, LineSide), usize> = {
-            use crate::forge::remote_comments::{RemoteCommentSide, thread_display_lines};
+            use crate::forge::remote_comments::RemoteCommentSide;
             let mut map: HashMap<(u32, LineSide), usize> = HashMap::new();
             let path_str = path.to_string_lossy();
-            let visibility = self.session.remote_comments_visibility;
             for thread in &self.forge_review_threads {
                 if thread.path != *path_str {
                     continue;
                 }
-                if visibility.render_decision(thread).is_none() {
+                if self.thread_render_decision(thread).is_none() {
                     continue;
                 }
                 let Some(line) = thread.line else { continue };
@@ -1227,7 +1221,7 @@ impl App {
                     RemoteCommentSide::Right => LineSide::New,
                     RemoteCommentSide::Left => LineSide::Old,
                 };
-                *map.entry((line, side)).or_default() += thread_display_lines(thread);
+                *map.entry((line, side)).or_default() += self.thread_box_height(thread);
             }
             map
         };
@@ -1249,9 +1243,7 @@ impl App {
 
         // Remote threads with no hunk row render under the file header.
         for thread_idx in self.remote_threads_outside_hunks(file) {
-            comment_lines += crate::forge::remote_comments::thread_display_lines(
-                &self.forge_review_threads[thread_idx],
-            );
+            comment_lines += self.thread_box_height(&self.forge_review_threads[thread_idx]);
         }
 
         if file.is_binary || file.hunks.is_empty() {

@@ -9,7 +9,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, DiffSource, FocusedPanel, InputMode, Message, MessageType};
+use crate::app::{AnnotatedLine, App, DiffSource, FocusedPanel, InputMode, Message, MessageType};
 use crate::theme::Theme;
 use crate::ui::commit_row::CURSOR_GLYPH;
 use crate::ui::styles;
@@ -362,6 +362,12 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
                 InputMode::Normal if app.focused_panel == FocusedPanel::FileList => Cow::Borrowed(
                     "   j/k move \u{00b7} \u{21b5} open \u{00b7} i/e filter \u{00b7} I/E clear \u{00b7} / search \u{00b7} r reviewed",
                 ),
+                InputMode::Normal
+                    if app.focused_panel == FocusedPanel::Diff
+                        && let Some(hint) = thread_row_hint(app) =>
+                {
+                    Cow::Borrowed(hint)
+                }
                 InputMode::Normal => Cow::Borrowed(
                     "   j/k scroll \u{00b7} {/} file \u{00b7} m/M comment \u{00b7} r file \u{00b7} R hunk \u{00b7} c comment \u{00b7} ? help",
                 ),
@@ -497,6 +503,24 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         .block(Block::default());
 
     frame.render_widget(status, area);
+}
+
+/// Hint for the thread row under the diff cursor: replying to a thread, or
+/// acting on a reply draft.
+fn thread_row_hint(app: &App) -> Option<&'static str> {
+    match app.line_annotations.get(app.diff_state.cursor_line)? {
+        AnnotatedLine::ThreadReplyLine { .. } => {
+            Some("   i:edit dd:delete t:resolve \u{00b7} j/k scroll \u{00b7} ? help")
+        }
+        AnnotatedLine::RemoteThreadLine { .. }
+            if app
+                .forge_kind()
+                .is_some_and(|kind| kind.supports_thread_replies()) =>
+        {
+            Some("   c:reply \u{00b7} j/k scroll \u{00b7} m/M comment \u{00b7} ? help")
+        }
+        _ => None,
+    }
 }
 
 pub fn render_command_completion_popup(frame: &mut Frame, app: &App, status_area: Rect) {
@@ -957,6 +981,34 @@ mod header_snapshot_tests {
         let line = row_text(&buffer, 0);
         assert!(line.contains("PR Mode"), "got: {line:?}");
         assert!(!line.contains("read only"), "got: {line:?}");
+    }
+
+    #[test]
+    fn should_hint_reply_actions_on_thread_rows() {
+        use crate::app::AnnotatedLine;
+        let mut app = build_pr_app(pr_source(false, false));
+        app.line_annotations = vec![
+            AnnotatedLine::RemoteThreadLine {
+                thread_idx: 0,
+                comment_idx: 0,
+            },
+            AnnotatedLine::ThreadReplyLine {
+                thread_idx: 0,
+                reply_idx: 0,
+            },
+            AnnotatedLine::Spacing,
+        ];
+        let hint_at = |app: &mut App, line: usize| {
+            app.diff_state.cursor_line = line;
+            super::thread_row_hint(app)
+        };
+
+        assert!(hint_at(&mut app, 0).is_some_and(|h| h.contains("c:reply")));
+        assert!(hint_at(&mut app, 1).is_some_and(|h| h.contains("i:edit dd:delete t:resolve")));
+        assert_eq!(hint_at(&mut app, 2), None);
+        // forges without thread replies keep the default hint on thread rows
+        app.diff_source = DiffSource::Staged;
+        assert_eq!(hint_at(&mut app, 0), None);
     }
 
     #[test]

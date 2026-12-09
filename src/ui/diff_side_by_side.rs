@@ -1614,16 +1614,9 @@ fn add_remote_threads_to_line(
     mut line_idx: usize,
     lines: &mut Vec<Line>,
 ) -> usize {
-    use crate::forge::remote_comments::{PrCommentsVisibility, RemoteCommentSide};
-    let visibility = ctx.app.session.remote_comments_visibility;
-    if matches!(visibility, PrCommentsVisibility::Hide) {
-        return line_idx;
-    }
+    use crate::forge::remote_comments::RemoteCommentSide;
     let target_path = file_path.to_string_lossy();
     for thread in &ctx.app.forge_review_threads {
-        let Some(muted) = visibility.render_decision(thread) else {
-            continue;
-        };
         if thread.path != *target_path {
             continue;
         }
@@ -1640,12 +1633,9 @@ fn add_remote_threads_to_line(
         if !matches_side {
             continue;
         }
-        let thread_lines = comment_panel::format_remote_thread_lines(
-            ctx.theme,
-            thread,
-            muted,
-            ctx.app.forge_kind(),
-        );
+        let Some(thread_lines) = comment_panel::thread_box_lines(ctx.app, thread) else {
+            continue;
+        };
         let box_top_row = line_idx;
         for mut comment_line in thread_lines {
             let indicator = cursor_indicator(line_idx, ctx.current_line_idx);

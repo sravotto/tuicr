@@ -294,7 +294,9 @@ impl App {
         for idx in start.annotation_idx..=end.annotation_idx {
             let hunk = match self.line_annotations.get(idx) {
                 Some(
-                    AnnotatedLine::LineComment { .. } | AnnotatedLine::RemoteThreadLine { .. },
+                    AnnotatedLine::LineComment { .. }
+                    | AnnotatedLine::RemoteThreadLine { .. }
+                    | AnnotatedLine::ThreadReplyLine { .. },
                 ) => {
                     continue;
                 }

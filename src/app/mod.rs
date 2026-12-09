@@ -288,7 +288,7 @@ pub enum GapCursorHit {
 }
 
 /// Describes what a rendered line represents - built once and used for O(1) cursor queries
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnnotatedLine {
     /// A rendered line of [`App::pr_info`] content
     PrInfoLine { line_idx: usize },
@@ -354,6 +354,12 @@ pub enum AnnotatedLine {
         /// The root comment or reply whose rendered box row this is.
         comment_idx: usize,
     },
+    /// A row of a reply draft inside its thread's box; `reply_idx` indexes
+    /// `session.thread_replies`.
+    ThreadReplyLine { thread_idx: usize, reply_idx: usize },
+    /// A row of a reply draft whose thread has no box in the diff, listed in
+    /// the review-level section (see `App::unplaced_thread_replies`).
+    UnplacedReplyLine { reply_idx: usize },
     /// Binary or empty file indicator
     BinaryOrEmpty { file_idx: usize },
     /// Spacing between files
@@ -369,6 +375,8 @@ pub struct RemoteThreadIndex {
     /// `(line, side)` where `side` is the *local* `LineSide` mapping.
     pub by_file:
         std::collections::HashMap<String, std::collections::HashMap<(u32, LineSide), Vec<usize>>>,
+    /// Annotation rows of each indexed thread's box, built once per rebuild.
+    pub rows: std::collections::HashMap<usize, Vec<AnnotatedLine>>,
 }
 
 impl RemoteThreadIndex {
@@ -499,6 +507,8 @@ pub fn annotation_file_idx(annotation: &AnnotatedLine) -> Option<usize> {
         | AnnotatedLine::HiddenLines { .. }
         | AnnotatedLine::ExpandedContext { .. }
         | AnnotatedLine::RemoteThreadLine { .. }
+        | AnnotatedLine::ThreadReplyLine { .. }
+        | AnnotatedLine::UnplacedReplyLine { .. }
         | AnnotatedLine::Spacing => None,
     }
 }

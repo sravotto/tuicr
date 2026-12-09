@@ -10,7 +10,6 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FocusedPanel, InputMode, WrapStyle};
-use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::model::{LineOrigin, LineRange, LineSide};
 use crate::theme::Theme;
 use crate::ui::comment_panel;
@@ -970,9 +969,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 }
 
 /// Render remote review threads anchored at `(path, line, side)` into the
-/// growing line buffer. No-op when `:comments hide` is active or when no
-/// threads anchor here. Resolved/outdated threads use muted styling per
-/// the spec; visible-but-resolved threads only render under `:comments all`.
+/// growing line buffer. Which threads show, and muted or not, is
+/// `App::thread_render_decision`.
 #[allow(clippy::too_many_arguments)]
 fn render_remote_threads_for_anchor(
     lines: &mut Vec<ratatui::text::Line<'static>>,
@@ -984,18 +982,11 @@ fn render_remote_threads_for_anchor(
     side: LineSide,
     comment_bars: &mut Vec<crate::ui::diff_view::CommentBarAnchor>,
 ) {
-    let visibility = app.session.remote_comments_visibility;
-    if matches!(visibility, PrCommentsVisibility::Hide) {
-        return;
-    }
     if app.forge_review_threads.is_empty() {
         return;
     }
     let target_path = file_path.to_string_lossy();
     for thread in &app.forge_review_threads {
-        let Some(muted) = visibility.render_decision(thread) else {
-            continue;
-        };
         if thread.path != *target_path {
             continue;
         }
@@ -1021,8 +1012,9 @@ fn render_remote_threads_for_anchor(
 
         // Render the entire thread as one fused box so it reads as a
         // single discussion unit.
-        let thread_lines =
-            comment_panel::format_remote_thread_lines(&app.theme, thread, muted, app.forge_kind());
+        let Some(thread_lines) = comment_panel::thread_box_lines(app, thread) else {
+            continue;
+        };
         let box_top_row = *line_idx;
         for mut comment_line in thread_lines {
             let indicator = cursor_indicator(*line_idx, current_line_idx);

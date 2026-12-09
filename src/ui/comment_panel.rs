@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::forge::traits::ForgeKind;
-use crate::model::LineRange;
+use crate::model::{LineRange, ThreadReply};
 use crate::theme::Theme;
 use crate::ui::styles;
 use crate::vcs::{TAB_WIDTH, tabify};
@@ -388,11 +388,17 @@ pub fn format_comment_input_lines(
 /// Visually distinct from local drafts: the `[forge @author]` badge on
 /// the root header, and a muted palette throughout for resolved/outdated
 /// threads.
+///
+/// Reply drafts follow the posted comments in the local-draft palette, so
+/// unposted text stands out. `footer = false` leaves the box open for an
+/// editor drawn below it.
 pub fn format_remote_thread_lines(
     theme: &Theme,
     thread: &crate::forge::remote_comments::RemoteReviewThread,
+    replies: &[&ThreadReply],
     muted: bool,
     forge_kind: Option<ForgeKind>,
+    footer: bool,
 ) -> Vec<Line<'static>> {
     let (badge_fg, border_fg, body_fg) = if muted {
         (theme.fg_dim, theme.fg_dim, theme.fg_dim)
@@ -457,12 +463,110 @@ pub fn format_remote_thread_lines(
         is_first = false;
     }
 
-    result.push(Line::from(vec![Span::styled(
-        "    ╰".to_string() + &"─".repeat(39),
-        border_style,
-    )]));
+    let draft_style = styles::comment_border_style(theme, theme.fg_secondary);
+    let draft_body_style = Style::default().fg(theme.fg_primary);
+    for reply in replies {
+        let resolve = if reply.resolve_on_post {
+            " · resolve on post"
+        } else {
+            ""
+        };
+        result.push(Line::from(vec![
+            Span::styled("    ├── ".to_string(), draft_style),
+            Span::styled(
+                format!("↳ @{} reply draft{resolve} ", reply.comment.author),
+                draft_style,
+            ),
+            Span::styled("─".repeat(28), draft_style),
+        ]));
+        result.extend(draft_body_lines(
+            &reply.comment.content,
+            draft_style,
+            draft_body_style,
+        ));
+    }
+
+    if footer {
+        let footer_style = if replies.is_empty() {
+            border_style
+        } else {
+            draft_style
+        };
+        result.push(Line::from(vec![Span::styled(
+            "    ╰".to_string() + &"─".repeat(39),
+            footer_style,
+        )]));
+    }
 
     result
+}
+
+/// One `│`-prefixed row per `\n`-split line; a trailing `\r` is dropped so
+/// CRLF bodies keep the row count without drawing a raw CR.
+fn draft_body_lines(content: &str, border: Style, body: Style) -> Vec<Line<'static>> {
+    content
+        .split('\n')
+        .map(|line| {
+            Line::from(vec![
+                Span::styled(BORDER_PREFIX.to_string(), border),
+                Span::styled(tabify(line.trim_end_matches('\r')), body),
+            ])
+        })
+        .collect()
+}
+
+/// A reply draft whose thread has no box in the diff, drawn in the
+/// review-level section and labelled with where its thread is (or is not).
+pub fn format_unplaced_reply_lines(
+    theme: &Theme,
+    reply: &ThreadReply,
+    thread: Option<&crate::forge::remote_comments::RemoteReviewThread>,
+) -> Vec<Line<'static>> {
+    let draft_style = styles::comment_border_style(theme, theme.fg_secondary);
+    let label = match thread {
+        None => format!("reply draft · thread {} not found ", reply.thread_id),
+        Some(thread) => match thread.line {
+            Some(line) => format!("reply draft · {}:{line} ", thread.path),
+            None => format!("reply draft · {} ", thread.path),
+        },
+    };
+    let mut result = vec![Line::from(vec![
+        Span::styled("    ╭── ".to_string(), draft_style),
+        Span::styled(label, draft_style),
+        Span::styled("─".repeat(28), draft_style),
+    ])];
+    result.extend(draft_body_lines(
+        &reply.comment.content,
+        draft_style,
+        Style::default().fg(theme.fg_primary),
+    ));
+    result.push(Line::from(vec![Span::styled(
+        "    ╰".to_string() + &"─".repeat(39),
+        draft_style,
+    )]));
+    result
+}
+
+/// `thread`'s box with its reply drafts as every renderer and the row-height
+/// helper draw it; `None` when `App::thread_render_decision` hides it.
+pub(crate) fn thread_box_lines(
+    app: &App,
+    thread: &crate::forge::remote_comments::RemoteReviewThread,
+) -> Option<Vec<Line<'static>>> {
+    let muted = app.thread_render_decision(thread)?;
+    let replies: Vec<&ThreadReply> = app
+        .thread_box_replies(thread)
+        .into_iter()
+        .map(|(_, reply)| reply)
+        .collect();
+    Some(format_remote_thread_lines(
+        &app.theme,
+        thread,
+        &replies,
+        muted,
+        app.forge_kind(),
+        true,
+    ))
 }
 
 /// ` draft` for a comment that is still the viewer's unpublished draft.
@@ -1256,8 +1360,14 @@ mod tests {
             }],
         };
 
-        let lines =
-            format_remote_thread_lines(&test_theme(), &thread, false, Some(ForgeKind::GitLab));
+        let lines = format_remote_thread_lines(
+            &test_theme(),
+            &thread,
+            &[],
+            false,
+            Some(ForgeKind::GitLab),
+            true,
+        );
         let header = lines[0]
             .spans
             .iter()
@@ -1288,8 +1398,14 @@ mod tests {
             comments: vec![comment("root", true), comment("reply", true)],
         };
 
-        let lines =
-            format_remote_thread_lines(&test_theme(), &thread, false, Some(ForgeKind::Gerrit));
+        let lines = format_remote_thread_lines(
+            &test_theme(),
+            &thread,
+            &[],
+            false,
+            Some(ForgeKind::Gerrit),
+            true,
+        );
         let text: Vec<String> = lines
             .iter()
             .map(|line| {
@@ -1324,5 +1440,152 @@ mod tests {
             .collect::<String>();
 
         assert!(header.contains("[github @alice]"));
+    }
+
+    fn reply_thread() -> crate::forge::remote_comments::RemoteReviewThread {
+        crate::forge::remote_comments::RemoteReviewThread {
+            id: "PRRT_1".to_string(),
+            path: "src/lib.rs".to_string(),
+            line: Some(1),
+            side: crate::forge::remote_comments::RemoteCommentSide::Right,
+            is_resolved: false,
+            is_outdated: false,
+            comments: vec![crate::forge::remote_comments::RemoteReviewComment {
+                id: "c1".to_string(),
+                author: Some("alice".to_string()),
+                body: "root".to_string(),
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn should_render_reply_draft_rows_before_footer() {
+        let theme = test_theme();
+        let reply =
+            crate::model::ThreadReply::new("PRRT_1", "Fixed.\nSecond line.", "agent", false);
+
+        let lines = format_remote_thread_lines(
+            &theme,
+            &reply_thread(),
+            &[&reply],
+            true,
+            Some(ForgeKind::GitHub),
+            true,
+        );
+        let text = line_texts(&lines);
+
+        assert_eq!(text.len(), 6, "{text:?}");
+        assert!(
+            text[2].starts_with("    ├── ↳ @agent reply draft "),
+            "{}",
+            text[2]
+        );
+        assert_eq!(text[3], "    │  Fixed.");
+        assert_eq!(text[4], "    │  Second line.");
+        assert!(text[5].starts_with("    ╰"), "{}", text[5]);
+        // the draft keeps the local-draft palette even in a muted thread
+        let draft = styles::comment_border_style(&theme, theme.fg_secondary);
+        assert_eq!(lines[2].spans[1].style, draft);
+        assert_eq!(lines[0].spans[1].style.fg, Some(theme.fg_dim));
+    }
+
+    #[test]
+    fn should_omit_footer_when_composing() {
+        let reply = crate::model::ThreadReply::new("PRRT_1", "Fixed.", "agent", false);
+
+        let with_footer = format_remote_thread_lines(
+            &test_theme(),
+            &reply_thread(),
+            &[&reply],
+            false,
+            Some(ForgeKind::GitHub),
+            true,
+        );
+        let composing = format_remote_thread_lines(
+            &test_theme(),
+            &reply_thread(),
+            &[&reply],
+            false,
+            Some(ForgeKind::GitHub),
+            false,
+        );
+
+        assert_eq!(composing.len() + 1, with_footer.len());
+        assert!(!line_texts(&composing).iter().any(|t| t.contains('╰')));
+    }
+
+    #[test]
+    fn should_mark_resolve_on_post() {
+        let reply = crate::model::ThreadReply::new("PRRT_1", "Fixed.", "agent", true);
+
+        let lines = format_remote_thread_lines(
+            &test_theme(),
+            &reply_thread(),
+            &[&reply],
+            false,
+            Some(ForgeKind::GitHub),
+            true,
+        );
+
+        assert!(
+            line_texts(&lines)[2].contains("↳ @agent reply draft · resolve on post "),
+            "{:?}",
+            line_texts(&lines)
+        );
+    }
+
+    #[test]
+    fn should_render_default_author_user() {
+        let reply = crate::model::ThreadReply::new("PRRT_1", "Fixed.", "user", false);
+
+        let lines = format_remote_thread_lines(
+            &test_theme(),
+            &reply_thread(),
+            &[&reply],
+            false,
+            Some(ForgeKind::GitHub),
+            true,
+        );
+
+        assert!(line_texts(&lines)[2].contains("↳ @user reply draft "));
+    }
+
+    #[test]
+    fn should_label_unplaced_reply_by_thread_location() {
+        let reply = crate::model::ThreadReply::new("PRRT_9", "Orphan.", "agent", false);
+
+        let missing = line_texts(&format_unplaced_reply_lines(&test_theme(), &reply, None));
+        let placed = line_texts(&format_unplaced_reply_lines(
+            &test_theme(),
+            &reply,
+            Some(&reply_thread()),
+        ));
+
+        assert!(
+            missing[0].contains("reply draft · thread PRRT_9 not found"),
+            "{missing:?}"
+        );
+        assert!(
+            placed[0].contains("reply draft · src/lib.rs:1"),
+            "{placed:?}"
+        );
+        assert_eq!(missing[1], "    │  Orphan.");
+        assert_eq!(
+            missing.len(),
+            crate::forge::remote_comments::unplaced_reply_display_lines(&reply)
+        );
     }
 }

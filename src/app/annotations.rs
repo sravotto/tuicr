@@ -138,24 +138,21 @@ impl App {
         }
 
         // Emit annotation entries for remote review-level threads (line: None).
-        {
-            use crate::forge::remote_comments::PrCommentsVisibility;
-            let visibility = self.session.remote_comments_visibility;
-            if !matches!(visibility, PrCommentsVisibility::Hide) {
-                for (thread_idx, thread) in self.forge_review_threads.iter().enumerate() {
-                    if thread.line.is_some() {
-                        continue;
-                    }
-                    let Some(_muted) = visibility.render_decision(thread) else {
-                        continue;
-                    };
-                    Self::push_remote_thread_annotations(
-                        &mut self.line_annotations,
-                        thread_idx,
-                        thread,
-                    );
-                }
+        for (thread_idx, thread) in self.forge_review_threads.iter().enumerate() {
+            if thread.line.is_some() || self.thread_render_decision(thread).is_none() {
+                continue;
             }
+            let rows = self.thread_annotation_rows(thread_idx);
+            self.line_annotations.extend(rows);
+        }
+        for reply_idx in self.unplaced_thread_replies() {
+            let rows = crate::forge::remote_comments::unplaced_reply_display_lines(
+                &self.session.thread_replies[reply_idx],
+            );
+            self.line_annotations.extend(std::iter::repeat_n(
+                AnnotatedLine::UnplacedReplyLine { reply_idx },
+                rows,
+            ));
         }
 
         if let Some(info) = &self.pr_info
@@ -232,11 +229,8 @@ impl App {
             // (e.g. a Gerrit comment on an unchanged line far from a change)
             // would otherwise never render. Show them under the file header.
             for thread_idx in self.remote_threads_outside_hunks(file) {
-                Self::push_remote_thread_annotations(
-                    &mut self.line_annotations,
-                    thread_idx,
-                    &self.forge_review_threads[thread_idx],
-                );
+                let rows = self.thread_annotation_rows(thread_idx);
+                self.line_annotations.extend(rows);
             }
 
             if file.is_binary || file.hunks.is_empty() {
@@ -348,7 +342,6 @@ impl App {
                                 &hunk.lines,
                                 &line_comments,
                                 path,
-                                &self.forge_review_threads,
                                 &remote_index,
                                 self.diff_state.viewport_width,
                                 commit_set.as_ref(),
@@ -362,7 +355,6 @@ impl App {
                                 &hunk.lines,
                                 &line_comments,
                                 path,
-                                &self.forge_review_threads,
                                 &remote_index,
                                 self.diff_state.viewport_width,
                                 commit_set.as_ref(),
@@ -485,10 +477,10 @@ impl App {
             String,
             std::collections::HashMap<(u32, LineSide), Vec<usize>>,
         > = std::collections::HashMap::new();
-        let visibility = self.session.remote_comments_visibility;
+        let mut rows = std::collections::HashMap::new();
 
         for (thread_idx, thread) in self.forge_review_threads.iter().enumerate() {
-            if visibility.render_decision(thread).is_none() {
+            if self.thread_render_decision(thread).is_none() {
                 continue;
             }
             let Some(line) = thread.line else { continue };
@@ -502,9 +494,10 @@ impl App {
                 .entry((line, side))
                 .or_default()
                 .push(thread_idx);
+            rows.insert(thread_idx, self.thread_annotation_rows(thread_idx));
         }
 
-        RemoteThreadIndex { by_file }
+        RemoteThreadIndex { by_file, rows }
     }
 
     /// Indices into `forge_review_threads` of the visible line-anchored threads
@@ -520,10 +513,8 @@ impl App {
     /// both renderers, so a thread renders exactly once: both views anchor
     /// old-side threads on every row with an old line number.
     pub(crate) fn remote_threads_outside_hunks(&self, file: &DiffFile) -> Vec<usize> {
-        use crate::forge::remote_comments::{PrCommentsVisibility, RemoteCommentSide};
-        let visibility = self.session.remote_comments_visibility;
-        if matches!(visibility, PrCommentsVisibility::Hide) || self.forge_review_threads.is_empty()
-        {
+        use crate::forge::remote_comments::RemoteCommentSide;
+        if self.forge_review_threads.is_empty() {
             return Vec::new();
         }
         let path = file.display_path().to_string_lossy();
@@ -540,30 +531,37 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, thread)| thread.path == *path)
-            .filter(|(_, thread)| visibility.render_decision(thread).is_some())
+            .filter(|(_, thread)| self.thread_render_decision(thread).is_some())
             .filter(|(_, thread)| thread.line.is_some_and(|line| !has_row(line, thread.side)))
             .map(|(thread_idx, _)| thread_idx)
             .collect()
     }
 
-    /// Push one annotation for every rendered row in a remote thread, retaining
-    /// the comment that owns each header, body, separator, and footer row.
-    fn push_remote_thread_annotations(
-        annotations: &mut Vec<AnnotatedLine>,
-        thread_idx: usize,
-        thread: &crate::forge::remote_comments::RemoteReviewThread,
-    ) {
-        for comment_idx in crate::forge::remote_comments::thread_display_comment_indices(thread) {
-            annotations.push(AnnotatedLine::RemoteThreadLine {
-                thread_idx,
-                comment_idx,
-            });
-        }
+    /// One annotation per rendered row of a thread box, naming the comment or
+    /// reply draft that owns each row.
+    fn thread_annotation_rows(&self, thread_idx: usize) -> Vec<AnnotatedLine> {
+        use crate::forge::remote_comments::{ThreadRow, thread_display_rows};
+        let thread = &self.forge_review_threads[thread_idx];
+        let drafts = self.thread_box_replies(thread);
+        let replies: Vec<&crate::model::ThreadReply> =
+            drafts.iter().map(|(_, reply)| *reply).collect();
+        thread_display_rows(thread, &replies)
+            .into_iter()
+            .map(|row| match row {
+                ThreadRow::Comment(comment_idx) => AnnotatedLine::RemoteThreadLine {
+                    thread_idx,
+                    comment_idx,
+                },
+                ThreadRow::Reply(i) => AnnotatedLine::ThreadReplyLine {
+                    thread_idx,
+                    reply_idx: drafts[i].0,
+                },
+            })
+            .collect()
     }
 
     fn push_remote_threads(
         annotations: &mut Vec<AnnotatedLine>,
-        threads: &[crate::forge::remote_comments::RemoteReviewThread],
         index: &RemoteThreadIndex,
         path: &std::path::Path,
         line: u32,
@@ -576,8 +574,8 @@ impl App {
             return;
         };
         for thread_idx in thread_indices {
-            if let Some(thread) = threads.get(*thread_idx) {
-                Self::push_remote_thread_annotations(annotations, *thread_idx, thread);
+            if let Some(rows) = index.rows.get(thread_idx) {
+                annotations.extend(rows.iter().cloned());
             }
         }
     }
@@ -591,7 +589,6 @@ impl App {
         lines: &[crate::model::DiffLine],
         line_comments: &std::collections::HashMap<u32, Vec<crate::model::Comment>>,
         path: &std::path::Path,
-        remote_threads: &[crate::forge::remote_comments::RemoteReviewThread],
         remote_index: &RemoteThreadIndex,
         viewport_width: usize,
         commit_set: Option<&std::collections::HashSet<String>>,
@@ -616,14 +613,7 @@ impl App {
                     viewport_width,
                     commit_set,
                 );
-                Self::push_remote_threads(
-                    annotations,
-                    remote_threads,
-                    remote_index,
-                    path,
-                    old_ln,
-                    LineSide::Old,
-                );
+                Self::push_remote_threads(annotations, remote_index, path, old_ln, LineSide::Old);
             }
 
             // Line comments on new side (added/context lines)
@@ -637,14 +627,7 @@ impl App {
                     viewport_width,
                     commit_set,
                 );
-                Self::push_remote_threads(
-                    annotations,
-                    remote_threads,
-                    remote_index,
-                    path,
-                    new_ln,
-                    LineSide::New,
-                );
+                Self::push_remote_threads(annotations, remote_index, path, new_ln, LineSide::New);
             }
         }
     }
@@ -658,7 +641,6 @@ impl App {
         lines: &[crate::model::DiffLine],
         line_comments: &std::collections::HashMap<u32, Vec<crate::model::Comment>>,
         path: &std::path::Path,
-        remote_threads: &[crate::forge::remote_comments::RemoteReviewThread],
         remote_index: &RemoteThreadIndex,
         viewport_width: usize,
         commit_set: Option<&std::collections::HashSet<String>>,
@@ -692,14 +674,7 @@ impl App {
                             commit_set,
                         );
                         if let Some(ln) = line_no {
-                            Self::push_remote_threads(
-                                annotations,
-                                remote_threads,
-                                remote_index,
-                                path,
-                                ln,
-                                side,
-                            );
+                            Self::push_remote_threads(annotations, remote_index, path, ln, side);
                         }
                     }
 
@@ -761,7 +736,6 @@ impl App {
                         if let Some(old_ln) = old_lineno {
                             Self::push_remote_threads(
                                 annotations,
-                                remote_threads,
                                 remote_index,
                                 path,
                                 old_ln,
@@ -780,7 +754,6 @@ impl App {
                         if let Some(new_ln) = new_lineno {
                             Self::push_remote_threads(
                                 annotations,
-                                remote_threads,
                                 remote_index,
                                 path,
                                 new_ln,
@@ -813,7 +786,6 @@ impl App {
                     if let Some(new_ln) = diff_line.new_lineno {
                         Self::push_remote_threads(
                             annotations,
-                            remote_threads,
                             remote_index,
                             path,
                             new_ln,

@@ -1,4 +1,6 @@
 use super::*;
+use crate::forge::remote_comments::RemoteReviewThread;
+use crate::model::ThreadReply;
 
 enum SummaryAnnotationTarget {
     Review {
@@ -18,25 +20,88 @@ enum SummaryAnnotationTarget {
 
 impl App {
     /// Whether the `═══ Review Comments ═══` section has anything to show:
-    /// a remote review summary, a local review-level comment, or a visible
-    /// review-level (line: None) remote thread. Mirrors exactly what the
-    /// section renders, so the header gate stays in sync between the renderer
-    /// and the annotation model.
+    /// a remote review summary, a local review-level comment, a visible
+    /// review-level (line: None) remote thread, or an unplaced reply draft.
+    /// Mirrors exactly what the section renders, so the header gate stays in
+    /// sync between the renderer and the annotation model.
     pub fn has_review_section_content(&self) -> bool {
         if !self.forge_review_summaries.is_empty() || !self.session.review_comments.is_empty() {
             return true;
         }
-        let visibility = self.session.remote_comments_visibility;
-        if matches!(
-            visibility,
-            crate::forge::remote_comments::PrCommentsVisibility::Hide
-        ) {
-            return false;
-        }
         self.forge_review_threads
             .iter()
             .filter(|thread| thread.line.is_none())
-            .any(|thread| visibility.render_decision(thread).is_some())
+            .any(|thread| self.thread_render_decision(thread).is_some())
+            || !self.unplaced_thread_replies().is_empty()
+    }
+
+    /// The single on-screen predicate for remote threads: the `:comments`
+    /// visibility, except a thread with a reply draft always shows (muted
+    /// unless active) so the draft is never hidden.
+    pub fn thread_render_decision(&self, thread: &RemoteReviewThread) -> Option<bool> {
+        if self
+            .session
+            .thread_replies_for(&thread.id)
+            .any(|(_, reply)| !reply.comment.is_locked())
+        {
+            return Some(!thread.is_active());
+        }
+        self.session
+            .remote_comments_visibility
+            .render_decision(thread)
+    }
+
+    /// Reply drafts drawn inside `thread`'s box, with their index into
+    /// `session.thread_replies`. Line-less threads render at review level, so
+    /// their drafts are listed as unplaced instead.
+    pub(crate) fn thread_box_replies(
+        &self,
+        thread: &RemoteReviewThread,
+    ) -> Vec<(usize, &ThreadReply)> {
+        if thread.line.is_none() {
+            return Vec::new();
+        }
+        self.session
+            .thread_replies
+            .iter()
+            .enumerate()
+            .filter(|(_, reply)| reply.thread_id == thread.id && !reply.comment.is_locked())
+            .collect()
+    }
+
+    /// Rows of `thread`'s box including its reply drafts.
+    pub(crate) fn thread_box_height(&self, thread: &RemoteReviewThread) -> usize {
+        let replies: Vec<&ThreadReply> = self
+            .thread_box_replies(thread)
+            .into_iter()
+            .map(|(_, reply)| reply)
+            .collect();
+        crate::forge::remote_comments::thread_display_lines(thread, &replies)
+    }
+
+    /// Indices into `session.thread_replies` of reply drafts with no thread box
+    /// in the diff: the thread is missing, has no line, or its file is not in
+    /// `diff_files`.
+    pub fn unplaced_thread_replies(&self) -> Vec<usize> {
+        self.session
+            .thread_replies
+            .iter()
+            .enumerate()
+            .filter(|(_, reply)| !reply.comment.is_locked())
+            .filter(|(_, reply)| {
+                self.forge_review_threads
+                    .iter()
+                    .find(|thread| thread.id == reply.thread_id)
+                    .is_none_or(|thread| {
+                        thread.line.is_none()
+                            || !self
+                                .diff_files
+                                .iter()
+                                .any(|file| file.display_path().to_string_lossy() == thread.path)
+                    })
+            })
+            .map(|(reply_idx, _)| reply_idx)
+            .collect()
     }
 
     /// Whether the `═══ Review Comments ═══` section header should render.
@@ -79,7 +144,8 @@ impl App {
                 side: *side,
                 comment_idx: *comment_idx,
             }),
-            AnnotatedLine::RemoteThreadLine { thread_idx, .. } => {
+            AnnotatedLine::RemoteThreadLine { thread_idx, .. }
+            | AnnotatedLine::ThreadReplyLine { thread_idx, .. } => {
                 Some(CommentNavigatorKey::Remote {
                     thread_idx: *thread_idx,
                 })
@@ -158,10 +224,7 @@ impl App {
             }
             CommentNavigatorKey::Remote { thread_idx } => {
                 let thread = self.forge_review_threads.get(thread_idx)?;
-                let muted = self
-                    .session
-                    .remote_comments_visibility
-                    .render_decision(thread)?;
+                let muted = self.thread_render_decision(thread)?;
                 let side = match thread.side {
                     crate::forge::remote_comments::RemoteCommentSide::Right => LineSide::New,
                     crate::forge::remote_comments::RemoteCommentSide::Left => LineSide::Old,
@@ -728,11 +791,7 @@ impl App {
                     .to_string_lossy();
                 self.forge_review_threads.iter().position(|thread| {
                     thread.path == path
-                        && self
-                            .session
-                            .remote_comments_visibility
-                            .render_decision(thread)
-                            .is_some()
+                        && self.thread_render_decision(thread).is_some()
                         && match thread.side {
                             RemoteCommentSide::Left => thread.line == *old_lineno,
                             RemoteCommentSide::Right => thread.line == *new_lineno,

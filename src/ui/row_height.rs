@@ -56,24 +56,31 @@ pub(crate) fn annotation_row_height(app: &App, idx: usize) -> usize {
             })
             .map_or(1, |line| formatted_line_height(line, viewport_width)),
 
-        AnnotatedLine::RemoteThreadLine { thread_idx, .. } => app
+        AnnotatedLine::RemoteThreadLine { thread_idx, .. }
+        | AnnotatedLine::ThreadReplyLine { thread_idx, .. } => app
             .forge_review_threads
             .get(*thread_idx)
             .and_then(|thread| {
-                let muted = app
-                    .session
-                    .remote_comments_visibility
-                    .render_decision(thread)
-                    .unwrap_or(false);
                 let row = repeated_annotation_row(app, idx, annotation);
-                comment_panel::format_remote_thread_lines(
-                    &app.theme,
-                    thread,
-                    muted,
-                    app.forge_kind(),
-                )
-                .into_iter()
-                .nth(row)
+                comment_panel::thread_box_lines(app, thread)?
+                    .into_iter()
+                    .nth(row)
+            })
+            .map_or(1, |line| formatted_line_height(line, viewport_width)),
+
+        AnnotatedLine::UnplacedReplyLine { reply_idx } => app
+            .session
+            .thread_replies
+            .get(*reply_idx)
+            .and_then(|reply| {
+                let row = repeated_annotation_row(app, idx, annotation);
+                let thread = app
+                    .forge_review_threads
+                    .iter()
+                    .find(|thread| thread.id == reply.thread_id);
+                comment_panel::format_unplaced_reply_lines(&app.theme, reply, thread)
+                    .into_iter()
+                    .nth(row)
             })
             .map_or(1, |line| formatted_line_height(line, viewport_width)),
 
@@ -148,13 +155,25 @@ fn repeated_annotation_row(app: &App, idx: usize, annotation: &AnnotatedLine) ->
                 },
                 AnnotatedLine::RemoteReviewSummaryLine { summary_idx },
             ) => candidate == summary_idx,
+            // A thread box spans its comment rows and its reply-draft rows.
             (
                 AnnotatedLine::RemoteThreadLine {
                     thread_idx: candidate,
                     ..
+                }
+                | AnnotatedLine::ThreadReplyLine {
+                    thread_idx: candidate,
+                    ..
                 },
-                AnnotatedLine::RemoteThreadLine { thread_idx, .. },
+                AnnotatedLine::RemoteThreadLine { thread_idx, .. }
+                | AnnotatedLine::ThreadReplyLine { thread_idx, .. },
             ) => candidate == thread_idx,
+            (
+                AnnotatedLine::UnplacedReplyLine {
+                    reply_idx: candidate,
+                },
+                AnnotatedLine::UnplacedReplyLine { reply_idx },
+            ) => candidate == reply_idx,
             _ => false,
         })
         .count()
@@ -395,7 +414,9 @@ fn full_row_text(app: &App, idx: usize, annotation: &AnnotatedLine) -> String {
         | AnnotatedLine::FileComment { .. }
         | AnnotatedLine::LineComment { .. }
         | AnnotatedLine::IssueComment { .. }
-        | AnnotatedLine::RemoteThreadLine { .. } => indicator.to_string(),
+        | AnnotatedLine::RemoteThreadLine { .. }
+        | AnnotatedLine::ThreadReplyLine { .. }
+        | AnnotatedLine::UnplacedReplyLine { .. } => indicator.to_string(),
     }
 }
 
@@ -1469,6 +1490,62 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn should_match_thread_rows_with_multiline_reply() {
+        use crate::forge::remote_comments::{ThreadRow, thread_display_rows};
+        let body = format!("{}\r\nSecond line.\r\n", "a long reply draft ".repeat(8));
+        let reply = crate::model::ThreadReply::new("thread-1", body, "agent", true);
+        let thread = make_app().forge_review_threads[0].clone();
+
+        let rows = thread_display_rows(&thread, &[&reply]);
+        let lines = comment_panel::format_remote_thread_lines(
+            &Theme::dark(),
+            &thread,
+            &[&reply],
+            false,
+            None,
+            true,
+        );
+        assert_eq!(rows.len(), lines.len());
+        assert_eq!(
+            rows.last(),
+            Some(&ThreadRow::Reply(0)),
+            "reply owns the footer"
+        );
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .all(|span| !span.content.contains('\r'))
+        );
+
+        for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+            let mut app = make_app();
+            app.session.thread_replies.push(reply.clone());
+            app.session
+                .thread_replies
+                .push(crate::model::ThreadReply::new(
+                    "gone",
+                    "orphan\r\nreply",
+                    "agent",
+                    false,
+                ));
+            app.set_diff_wrap(true);
+            render_diff(&mut app, mode, 50, 300);
+            assert_eq!(app.total_lines(), app.line_annotations.len(), "{mode:?}");
+            for wanted in ["reply", "unplaced"] {
+                assert!(
+                    app.line_annotations.iter().any(|a| match wanted {
+                        "reply" => matches!(a, AnnotatedLine::ThreadReplyLine { .. }),
+                        _ => matches!(a, AnnotatedLine::UnplacedReplyLine { .. }),
+                    }),
+                    "{mode:?} has no {wanted} rows"
+                );
+            }
+            assert_parity(&app);
         }
     }
 
