@@ -185,7 +185,7 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `r` | Toggle file reviewed (on the PR description: mark it reviewed and collapse it to one row) |
 | `R` | Toggle hunk reviewed |
 | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
-| `c` | Add line comment (or file comment if not on a diff line) |
+| `c` | Add line comment (or file comment if not on a diff line); on a GitHub review thread, start a reply draft |
 | `C` | Add file comment |
 | `<leader>c` | Add review comment |
 | `v` / `V` | Enter visual mode for range comments |
@@ -196,6 +196,12 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `e` | Open focused file in `$EDITOR` |
 | `y` | Copy review to clipboard |
 | `Y` | Copy the comment at cursor to clipboard |
+| `t` | Toggle resolve on post for the reply draft at cursor (GitHub PRs) |
+
+On a GitHub review thread, `c` opens the editor at the bottom of the thread's
+box under a `↳ reply` header. The saved reply draft renders inside the box;
+`i` and `dd` edit and delete it like other drafts, and `t` (or `:resolve`)
+marks the thread to be resolved once `:submit` posts the reply.
 
 Pasting text (bracketed paste) outside a text input opens a comment the way
 `c` does and fills it with the pasted text, so voice-to-text tools that paste
@@ -334,6 +340,7 @@ In command mode,
 | `:comments unresolved` | Show unresolved remote comments (PR mode, default) |
 | `:comments all` | Show all remote comments including resolved and outdated |
 | `:comments hide` | Hide remote comments in PR mode |
+| `:resolve` | Toggle resolve on post for the reply draft at cursor (GitHub PRs) |
 | `:set wrap` | Enable line wrap in diff view |
 | `:set wrap!` (`:wrap`) | Toggle line wrap in diff view |
 | `:set relativenumber` / `:set norelativenumber` | Enable / disable relative rendered-row numbers |

@@ -184,6 +184,7 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Normal, "i", A::EditComment),
     B::new(K::Normal, "<*-A>", A::EditCommentAtEnd),
     B::new(K::Normal, "dd", A::DeleteComment),
+    B::new(K::Normal, "t", A::ToggleReplyResolve),
     B::new(K::Normal, "<*-v>", A::EnterVisualMode),
     B::new(K::Normal, "<*-V>", A::EnterVisualMode),
     B::new(K::Normal, "y", A::ExportToClipboard),
@@ -688,6 +689,15 @@ mod tests {
 
     fn defaults() -> Keymap {
         Keymap::with_defaults(DEFAULT_LEADER_KEY)
+    }
+
+    #[test]
+    fn should_map_t_to_toggle_reply_resolve() {
+        let keymap = defaults();
+        assert_eq!(
+            run(&keymap, K::Diff, "t"),
+            Resolution::Run(A::ToggleReplyResolve)
+        );
     }
 
     #[test]

@@ -328,6 +328,7 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `export`                  | Copy the review to the clipboard                                   | `:clip`, `:export`              |
 | `export-force-quit`       | Copy the review to the clipboard and quit without saving           | `:clipq`                        |
 | `copy-comment`            | Copy the comment at cursor                                         |                                 |
+| `toggle-reply-resolve`    | Toggle resolve on post for the reply draft at cursor               | `:resolve`                      |
 | `copy-url`                | Copy the pull request URL (PR mode)                                | `:copy-url`                     |
 | `clear`                   | Clear comments and reviewed marks                                  | `:clear`                        |
 | `clear-comments`          | Clear comments                                                     | `:clearc`                       |

@@ -4,8 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Position;
 
 use crate::app::{
-    self, App, CommandCompletionState, ExpandDirection, FileTreeItem, FileTreePrompt, FocusedPanel,
-    GapCursorHit, InputMode, TargetTab, VisualSelection,
+    self, AnnotatedLine, App, CommandCompletionState, ExpandDirection, FileTreeItem,
+    FileTreePrompt, FocusedPanel, GapCursorHit, InputMode, TargetTab, VisualSelection,
 };
 use crate::error::TuicrError;
 use crate::forge::remote_comments::PrCommentsVisibility;
@@ -1432,6 +1432,32 @@ impl CompletionResult {
     }
 }
 
+fn toggle_reply_resolve(app: &mut App) {
+    match app.toggle_reply_resolve_at_cursor() {
+        Some(true) => app.set_message("Resolve on post: on"),
+        Some(false) => app.set_message("Resolve on post: off"),
+        None => app.set_message("No reply draft at cursor"),
+    }
+}
+
+/// The thread under the cursor when `c` should start a reply to it.
+fn reply_thread_at_cursor(app: &App) -> Option<String> {
+    if !app
+        .forge_kind()
+        .is_some_and(|kind| kind.supports_thread_replies())
+    {
+        return None;
+    }
+    match app.line_annotations.get(app.diff_state.cursor_line)? {
+        AnnotatedLine::RemoteThreadLine { thread_idx, .. }
+        | AnnotatedLine::ThreadReplyLine { thread_idx, .. } => app
+            .forge_review_threads
+            .get(*thread_idx)
+            .map(|thread| thread.id.clone()),
+        _ => None,
+    }
+}
+
 fn reload_review(app: &mut App) {
     let comment_reload = app.reload_persisted_session_if_changed(true);
     if matches!(app.diff_source, app::DiffSource::PullRequest(_)) {
@@ -2351,7 +2377,9 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
         Action::EnterSearchMode => app.enter_search_mode(),
         Action::AddLineComment => {
             let line = app.get_line_at_cursor();
-            if line.is_some() {
+            if let Some(thread_id) = reply_thread_at_cursor(app) {
+                app.enter_reply_mode(thread_id);
+            } else if line.is_some() {
                 app.enter_comment_mode(false, line);
             } else {
                 app.set_message("Move cursor to a diff line to add a line comment");
@@ -2364,6 +2392,7 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
         // `A` (vim only) edits with the text cursor at end-of-line.
         Action::EditCommentAtEnd if app.comment_vim_enabled => edit_comment_at_cursor(app, true),
         Action::CopyCommentAtCursor => handle_copy_comment_at_cursor(app),
+        Action::ToggleReplyResolve => toggle_reply_resolve(app),
         Action::SearchNext => {
             app.search_next_in_diff();
         }

@@ -155,6 +155,11 @@ impl App {
                     summary_idx: *summary_idx,
                 })
             }
+            AnnotatedLine::UnplacedReplyLine { reply_idx } => {
+                Some(CommentNavigatorKey::UnplacedReply {
+                    reply_idx: *reply_idx,
+                })
+            }
             _ => None,
         }
     }
@@ -250,6 +255,19 @@ impl App {
                     line: None,
                     side: None,
                     author: summary.author.clone(),
+                })
+            }
+            // Drawn in the review-level section, so it carries no path.
+            CommentNavigatorKey::UnplacedReply { reply_idx } => {
+                let reply = self.session.thread_replies.get(reply_idx)?;
+                Some(CommentNavigatorItem {
+                    key: CommentNavigatorKey::UnplacedReply { reply_idx },
+                    kind: CommentNavigatorKind::Local(reply.comment.comment_type.clone()),
+                    target_annotation,
+                    path: None,
+                    line: None,
+                    side: None,
+                    author: Some(reply.comment.author.clone()),
                 })
             }
         }
@@ -694,6 +712,10 @@ impl App {
                     index: *comment_idx,
                 })
             }
+            Some(
+                AnnotatedLine::ThreadReplyLine { reply_idx, .. }
+                | AnnotatedLine::UnplacedReplyLine { reply_idx },
+            ) => Some(CommentLocation::ThreadReply { index: *reply_idx }),
             _ => None,
         }
     }
@@ -889,9 +911,13 @@ impl App {
     /// True if two annotation rows belong to the same rendered comment.
     /// `AnnotatedLine` is not `Eq`, so compare the identifying fields.
     fn same_comment(a: &AnnotatedLine, b: &AnnotatedLine) -> bool {
-        use AnnotatedLine::{FileComment, LineComment, ReviewComment};
+        use AnnotatedLine::{
+            FileComment, LineComment, ReviewComment, ThreadReplyLine, UnplacedReplyLine,
+        };
         match (a, b) {
             (ReviewComment { comment_idx: x }, ReviewComment { comment_idx: y }) => x == y,
+            (ThreadReplyLine { reply_idx: x, .. }, ThreadReplyLine { reply_idx: y, .. })
+            | (UnplacedReplyLine { reply_idx: x }, UnplacedReplyLine { reply_idx: y }) => x == y,
             (
                 FileComment {
                     file_idx: f1,
@@ -1059,8 +1085,22 @@ impl App {
                     }
                 }
             }
-            // Reply editing arrives with the thread-reply UI.
-            Some(CommentLocation::ThreadReply { .. }) | None => {}
+            Some(CommentLocation::ThreadReply { index }) => {
+                if let Some(reply) = self.session.thread_replies.get(index) {
+                    let (content, id, thread_id) = (
+                        reply.comment.content.clone(),
+                        reply.comment.id.clone(),
+                        reply.thread_id.clone(),
+                    );
+                    self.enter_reply_mode(thread_id);
+                    self.comment_buffer = content;
+                    self.comment_cursor =
+                        self.comment_current_line_cursor(block_start, cursor_at_end);
+                    self.editing_comment_id = Some(id);
+                    return true;
+                }
+            }
+            None => {}
         }
 
         false
@@ -1089,6 +1129,40 @@ impl App {
         self.comment_line = line;
     }
 
+    /// Open the comment editor on a new reply to `thread_id` (resolve off).
+    pub fn enter_reply_mode(&mut self, thread_id: String) {
+        self.input_mode = InputMode::Comment;
+        if self.diff_view_mode != DiffViewMode::SideBySide {
+            self.diff_state.scroll_x = 0;
+        }
+        self.comment_buffer.clear();
+        self.comment_cursor = 0;
+        self.comment_type = self.default_comment_type();
+        self.comment_is_review_level = false;
+        self.comment_is_file_level = false;
+        self.comment_line = None;
+        self.comment_line_range = None;
+        self.editing_comment_id = None;
+        self.comment_reply_thread = Some(thread_id);
+    }
+
+    /// Flip resolve-on-post on the unlocked reply draft at the cursor.
+    pub fn toggle_reply_resolve_at_cursor(&mut self) -> Option<bool> {
+        let Some(CommentLocation::ThreadReply { index }) = self.find_comment_at_cursor() else {
+            return None;
+        };
+        let reply = self
+            .session
+            .thread_replies
+            .get_mut(index)
+            .filter(|reply| !reply.comment.is_locked())?;
+        reply.resolve_on_post = !reply.resolve_on_post;
+        let resolve = reply.resolve_on_post;
+        self.dirty = true;
+        self.rebuild_annotations();
+        Some(resolve)
+    }
+
     pub fn enter_review_comment_mode(&mut self) {
         self.input_mode = InputMode::Comment;
         self.diff_state.scroll_x = 0;
@@ -1112,6 +1186,7 @@ impl App {
         self.comment_vim_pending = CommentVimPending::None;
         self.comment_is_review_level = false;
         self.editing_comment_id = None;
+        self.comment_reply_thread = None;
         self.comment_line_range = None;
     }
 
@@ -1125,6 +1200,12 @@ impl App {
                     .iter()
                     .chain(f.line_comments.values().flatten())
             }))
+            .chain(
+                self.session
+                    .thread_replies
+                    .iter()
+                    .map(|reply| &reply.comment),
+            )
             .any(|c| c.id == id && c.is_locked())
     }
 
@@ -1180,9 +1261,27 @@ impl App {
                 comment.content = content.clone();
                 comment.comment_type = comment_type;
                 message = format!("Comment on line {line} updated");
+            } else if let Some(reply) = session
+                .thread_replies
+                .iter_mut()
+                .find(|reply| reply.comment.id == editing_id)
+            {
+                reply.comment.content = content.clone();
+                message = "Reply updated".to_string();
             } else {
                 message = "Error: Comment to edit not found".to_string();
             }
+        } else if let Some(thread_id) = self.comment_reply_thread.clone() {
+            let request = AddThreadReplyRequest {
+                thread_id,
+                content,
+                author: self.username.clone(),
+                resolve_on_post: false,
+            };
+            message = match add_thread_reply_to_session(&mut self.session, request) {
+                Ok(_) => "Reply added".to_string(),
+                Err(e) => format!("Error: Could not save reply: {e}"),
+            };
         } else if self.comment_is_review_level {
             let request = AddCommentRequest {
                 target: CommentTarget::Review,

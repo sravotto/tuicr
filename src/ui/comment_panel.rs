@@ -569,6 +569,148 @@ pub(crate) fn thread_box_lines(
     ))
 }
 
+/// The reply editor's place among a box's rendered rows.
+pub(crate) struct ReplyEditor {
+    /// First editor row, relative to the box's top row.
+    pub offset: usize,
+    pub rows: usize,
+    /// Annotation rows the editor stands in for.
+    pub replaced: usize,
+    pub cursor: CommentCursorInfo,
+}
+
+/// The comment editor with `top` and `↳ reply` in place of its `╭── Add`
+/// lead, so it reads as part of the surrounding box.
+fn reply_editor_lines(
+    app: &App,
+    top: &'static str,
+    is_editing: bool,
+) -> (Vec<Line<'static>>, CommentCursorInfo) {
+    let color = app.theme.fg_secondary;
+    let (mut lines, cursor) = format_comment_input_lines(
+        &app.theme,
+        CommentTypePresentation {
+            label: String::new(),
+            color,
+        },
+        &app.comment_buffer,
+        app.comment_cursor,
+        None,
+        is_editing,
+        app.diff_state.viewport_width.saturating_sub(1),
+        app.comment_vim_mode_label()
+            .as_ref()
+            .map(|(text, warn)| (text.as_str(), *warn)),
+        app.supports_keyboard_enhancement,
+    );
+    // An empty label leaves the corner and the `Add`/`Edit` word as spans 0 and 1.
+    let style = styles::comment_border_style(&app.theme, color);
+    lines[0].spans.splice(
+        0..2,
+        [Span::styled(top, style), Span::styled("↳ reply ", style)],
+    );
+    // Replies carry no comment type.
+    for span in &mut lines[0].spans {
+        if let Some(rest) = span.content.strip_prefix("(Tab/S-Tab:type ") {
+            span.content = format!("({rest}").into();
+        }
+    }
+    (lines, cursor)
+}
+
+fn reply_being_edited(app: &App, reply: &ThreadReply) -> bool {
+    app.input_mode == crate::app::InputMode::Comment
+        && app.editing_comment_id.as_deref() == Some(reply.comment.id.as_str())
+}
+
+/// `thread_box_lines` with the reply editor spliced in: in place of the footer
+/// for a new reply, or of the edited draft's rows. Row heights keep following
+/// `thread_box_lines`, as for every other input box.
+pub(crate) fn thread_box_rows(
+    app: &App,
+    thread: &crate::forge::remote_comments::RemoteReviewThread,
+) -> Option<(Vec<Line<'static>>, Option<ReplyEditor>)> {
+    use crate::forge::remote_comments::{ThreadRow, thread_display_rows};
+
+    let mut rows = thread_box_lines(app, thread)?;
+    if app.input_mode != crate::app::InputMode::Comment
+        || app.comment_reply_thread.as_deref() != Some(thread.id.as_str())
+    {
+        return Some((rows, None));
+    }
+    let footer = rows.len() - 1;
+    let (start, end) = match app.editing_comment_id.as_deref() {
+        None => (footer, footer),
+        Some(_) => {
+            let replies: Vec<&ThreadReply> = app
+                .thread_box_replies(thread)
+                .into_iter()
+                .map(|(_, reply)| reply)
+                .collect();
+            let Some(edited) = replies
+                .iter()
+                .position(|reply| reply_being_edited(app, reply))
+            else {
+                return Some((rows, None));
+            };
+            let owners = &thread_display_rows(thread, &replies)[..footer];
+            let start = owners
+                .iter()
+                .position(|row| *row == ThreadRow::Reply(edited))?;
+            let end = owners
+                .iter()
+                .rposition(|row| *row == ThreadRow::Reply(edited))?
+                + 1;
+            (start, end)
+        }
+    };
+    let (mut editor, cursor) = reply_editor_lines(app, "    ├── ", start != end);
+    // One closing rule: the editor's when it ends the box, else the thread's.
+    let replaced = if end == footer {
+        end - start + 1
+    } else {
+        editor.pop();
+        end - start
+    };
+    let editor_rows = editor.len();
+    let tail = rows.split_off(end);
+    rows.truncate(start);
+    rows.extend(editor);
+    rows.extend(tail.into_iter().skip(usize::from(end == footer)));
+    Some((
+        rows,
+        Some(ReplyEditor {
+            offset: start,
+            rows: editor_rows,
+            replaced,
+            cursor,
+        }),
+    ))
+}
+
+/// An unplaced reply's box, or the reply editor in its place while edited.
+pub(crate) fn unplaced_reply_rows(
+    app: &App,
+    reply: &ThreadReply,
+) -> (Vec<Line<'static>>, Option<ReplyEditor>) {
+    let thread = app
+        .forge_review_threads
+        .iter()
+        .find(|thread| thread.id == reply.thread_id);
+    let rows = format_unplaced_reply_lines(&app.theme, reply, thread);
+    if !reply_being_edited(app, reply) {
+        return (rows, None);
+    }
+    let (editor, cursor) = reply_editor_lines(app, "    ╭── ", true);
+    let editor_info = ReplyEditor {
+        offset: 0,
+        rows: editor.len(),
+        replaced: rows.len(),
+        cursor,
+    };
+    (editor, Some(editor_info))
+}
+
 /// ` draft` for a comment that is still the viewer's unpublished draft.
 fn draft_suffix(comment: &crate::forge::remote_comments::RemoteReviewComment) -> &'static str {
     if comment.is_draft { " draft" } else { "" }

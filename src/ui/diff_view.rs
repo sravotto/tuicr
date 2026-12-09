@@ -474,21 +474,14 @@ pub(super) fn render_remote_threads_outside_hunks(
     current_line_idx: usize,
     app: &App,
     file: &DiffFile,
+    input: &mut ReviewSectionState,
 ) {
     for thread_idx in app.remote_threads_outside_hunks(file) {
-        let Some(rows) =
-            comment_panel::thread_box_lines(app, &app.forge_review_threads[thread_idx])
-        else {
-            continue;
-        };
-        for mut comment_line in rows {
-            let indicator = cursor_indicator(*line_idx, current_line_idx);
-            comment_line.spans.insert(
-                0,
-                Span::styled(indicator, styles::current_line_indicator_style(&app.theme)),
-            );
-            lines.push(comment_line);
-            *line_idx += 1;
+        let thread = &app.forge_review_threads[thread_idx];
+        if let Some((top, Some(editor))) =
+            push_thread_box(app, lines, line_idx, current_line_idx, thread)
+        {
+            input.record_reply_editor(top, &editor);
         }
     }
 }
@@ -1393,6 +1386,32 @@ pub(super) struct ReviewSectionState {
     pub annotation_offset: Option<(usize, usize, usize)>,
 }
 
+impl ReviewSectionState {
+    /// Record a reply editor drawn inside a box whose top row is `top`.
+    pub(super) fn record_reply_editor(&mut self, top: usize, editor: &comment_panel::ReplyEditor) {
+        let start = top + editor.offset;
+        self.cursor_logical_line = Some(start + editor.cursor.line_offset);
+        self.cursor_column = 1 + editor.cursor.column;
+        self.input_box_range = Some((start, start + editor.rows.saturating_sub(1)));
+        self.annotation_offset = Some((start, editor.rows, editor.replaced));
+    }
+}
+
+/// Push `thread`'s box with the indicator gutter; `None` when it is hidden.
+/// Returns its top row and the reply editor drawn inside, if any.
+pub(super) fn push_thread_box<'a>(
+    app: &App,
+    lines: &mut Vec<Line<'a>>,
+    line_idx: &mut usize,
+    current_line_idx: usize,
+    thread: &crate::forge::remote_comments::RemoteReviewThread,
+) -> Option<(usize, Option<comment_panel::ReplyEditor>)> {
+    let (rows, editor) = comment_panel::thread_box_rows(app, thread)?;
+    let top = *line_idx;
+    push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+    Some((top, editor))
+}
+
 /// Prefix each row with the cursor gutter marker and append it.
 pub(super) fn push_with_indicator<'a>(
     lines: &mut Vec<Line<'a>>,
@@ -1506,19 +1525,19 @@ pub(super) fn append_review_comments_section<'a>(
         if thread.line.is_some() {
             continue;
         }
-        let Some(rows) = comment_panel::thread_box_lines(app, thread) else {
-            continue;
-        };
-        push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+        if let Some((top, Some(editor))) =
+            push_thread_box(app, lines, line_idx, current_line_idx, thread)
+        {
+            state.record_reply_editor(top, &editor);
+        }
     }
 
     for reply_idx in app.unplaced_thread_replies() {
-        let reply = &app.session.thread_replies[reply_idx];
-        let thread = app
-            .forge_review_threads
-            .iter()
-            .find(|thread| thread.id == reply.thread_id);
-        let rows = comment_panel::format_unplaced_reply_lines(&app.theme, reply, thread);
+        let (rows, editor) =
+            comment_panel::unplaced_reply_rows(app, &app.session.thread_replies[reply_idx]);
+        if let Some(editor) = editor {
+            state.record_reply_editor(*line_idx, &editor);
+        }
         push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
     }
 
@@ -1663,7 +1682,7 @@ pub(super) fn append_file_preamble<'a>(
         push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
     }
 
-    render_remote_threads_outside_hunks(lines, line_idx, current_line_idx, app, file);
+    render_remote_threads_outside_hunks(lines, line_idx, current_line_idx, app, file, input);
 
     if file.is_too_large || file.is_binary || file.hunks.is_empty() {
         let indicator = cursor_indicator_spaced(*line_idx, current_line_idx);

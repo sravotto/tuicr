@@ -102,6 +102,8 @@ pub enum Action {
     ExportForceQuit,
     /// Copy just the comment under the cursor (`Y`), not the whole review.
     CopyCommentAtCursor,
+    /// Toggle resolve-on-post on the reply draft at cursor (`t`, `:resolve`).
+    ToggleReplyResolve,
 
     // Mode changes
     EnterCommandMode,
@@ -413,6 +415,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::ExportToClipboard, "export", Ignore, "Copy the review to the clipboard").cmd(&["clip", "export"]),
     spec(A::ExportForceQuit, "export-force-quit", Ignore, "Copy the review to the clipboard and quit without saving").cmd(&["clipq"]),
     spec(A::CopyCommentAtCursor, "copy-comment", Ignore, "Copy the comment at cursor"),
+    spec(A::ToggleReplyResolve, "toggle-reply-resolve", Ignore, "Toggle resolve on post for the reply draft at cursor").cmd(&["resolve"]),
     spec(A::CopyUrl, "copy-url", Ignore, "Copy the pull request URL (PR mode)").cmd(&["copy-url"]),
     spec(A::ClearAll, "clear", Ignore, "Clear comments and reviewed marks").cmd(&["clear"]),
     spec(A::ClearComments, "clear-comments", Ignore, "Clear comments").cmd(&["clearc"]),

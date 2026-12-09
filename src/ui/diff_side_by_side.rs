@@ -361,6 +361,8 @@ struct SideBySideContext<'a> {
     // intermediate function needing a `&mut Vec` parameter threaded through.
     comment_bars: std::cell::RefCell<Vec<crate::ui::diff_view::CommentBarAnchor>>,
     sbs_meta: std::cell::RefCell<std::collections::HashMap<usize, SbsRowMeta>>,
+    /// Box top row and the reply editor drawn in it, if any.
+    reply_editor: std::cell::RefCell<Option<(usize, comment_panel::ReplyEditor)>>,
     // Only fully build spans for diff lines whose `line_idx` falls in this
     // half-open range; off-screen rows push `Line::default()` placeholders.
     visible_start: usize,
@@ -460,6 +462,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         current_file_idx: app.diff_state.current_file_idx,
         comment_bars: std::cell::RefCell::new(Vec::new()),
         sbs_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
+        reply_editor: std::cell::RefCell::new(None),
         visible_start,
         visible_end,
         search_style: styles::search_match_style(&app.theme),
@@ -597,6 +600,9 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         let mut m = ctx.sbs_meta.borrow_mut();
         std::mem::take(&mut *m)
     };
+    if let Some((top, editor)) = ctx.reply_editor.take() {
+        input.record_reply_editor(top, &editor);
+    }
     drop(ctx);
     app.comment_input_annotation_offset = input.annotation_offset;
 
@@ -1633,18 +1639,17 @@ fn add_remote_threads_to_line(
         if !matches_side {
             continue;
         }
-        let Some(thread_lines) = comment_panel::thread_box_lines(ctx.app, thread) else {
+        let Some((box_top_row, editor)) = crate::ui::diff_view::push_thread_box(
+            ctx.app,
+            lines,
+            &mut line_idx,
+            ctx.current_line_idx,
+            thread,
+        ) else {
             continue;
         };
-        let box_top_row = line_idx;
-        for mut comment_line in thread_lines {
-            let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
-            comment_line.spans.insert(
-                0,
-                Span::styled(indicator, styles::current_line_indicator_style(ctx.theme)),
-            );
-            lines.push(comment_line);
-            line_idx += 1;
+        if let Some(editor) = editor {
+            *ctx.reply_editor.borrow_mut() = Some((box_top_row, editor));
         }
         crate::ui::diff_view::push_comment_bar(
             &mut ctx.comment_bars.borrow_mut(),

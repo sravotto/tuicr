@@ -482,6 +482,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             old_ln,
                             LineSide::Old,
                             &mut comment_bars,
+                            &mut input,
                         );
 
                         // Render inline input for new line comment (old side)
@@ -668,6 +669,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             new_ln,
                             LineSide::New,
                             &mut comment_bars,
+                            &mut input,
                         );
 
                         // Render inline input for new line comment (new side)
@@ -981,6 +983,7 @@ fn render_remote_threads_for_anchor(
     line: u32,
     side: LineSide,
     comment_bars: &mut Vec<crate::ui::diff_view::CommentBarAnchor>,
+    input: &mut crate::ui::diff_view::ReviewSectionState,
 ) {
     if app.forge_review_threads.is_empty() {
         return;
@@ -1012,21 +1015,13 @@ fn render_remote_threads_for_anchor(
 
         // Render the entire thread as one fused box so it reads as a
         // single discussion unit.
-        let Some(thread_lines) = comment_panel::thread_box_lines(app, thread) else {
+        let Some((box_top_row, editor)) =
+            crate::ui::diff_view::push_thread_box(app, lines, line_idx, current_line_idx, thread)
+        else {
             continue;
         };
-        let box_top_row = *line_idx;
-        for mut comment_line in thread_lines {
-            let indicator = cursor_indicator(*line_idx, current_line_idx);
-            comment_line.spans.insert(
-                0,
-                ratatui::text::Span::styled(
-                    indicator,
-                    styles::current_line_indicator_style(&app.theme),
-                ),
-            );
-            lines.push(comment_line);
-            *line_idx += 1;
+        if let Some(editor) = editor {
+            input.record_reply_editor(box_top_row, &editor);
         }
         push_comment_bar(
             comment_bars,

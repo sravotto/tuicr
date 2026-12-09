@@ -509,7 +509,7 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 /// acting on a reply draft.
 fn thread_row_hint(app: &App) -> Option<&'static str> {
     match app.line_annotations.get(app.diff_state.cursor_line)? {
-        AnnotatedLine::ThreadReplyLine { .. } => {
+        AnnotatedLine::ThreadReplyLine { .. } | AnnotatedLine::UnplacedReplyLine { .. } => {
             Some("   i:edit dd:delete t:resolve \u{00b7} j/k scroll \u{00b7} ? help")
         }
         AnnotatedLine::RemoteThreadLine { .. }
@@ -997,6 +997,7 @@ mod header_snapshot_tests {
                 reply_idx: 0,
             },
             AnnotatedLine::Spacing,
+            AnnotatedLine::UnplacedReplyLine { reply_idx: 0 },
         ];
         let hint_at = |app: &mut App, line: usize| {
             app.diff_state.cursor_line = line;
@@ -1006,6 +1007,7 @@ mod header_snapshot_tests {
         assert!(hint_at(&mut app, 0).is_some_and(|h| h.contains("c:reply")));
         assert!(hint_at(&mut app, 1).is_some_and(|h| h.contains("i:edit dd:delete t:resolve")));
         assert_eq!(hint_at(&mut app, 2), None);
+        assert!(hint_at(&mut app, 3).is_some_and(|h| h.contains("i:edit dd:delete t:resolve")));
         // forges without thread replies keep the default hint on thread rows
         app.diff_source = DiffSource::Staged;
         assert_eq!(hint_at(&mut app, 0), None);

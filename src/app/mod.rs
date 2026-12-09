@@ -19,7 +19,10 @@ use crate::model::{
     LineRange, LineSide, ReviewSession, SessionDiffSource,
 };
 use crate::persistence::load_latest_session_for_context;
-use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_session};
+use crate::review_store::{
+    AddCommentRequest, AddThreadReplyRequest, CommentTarget, add_comment_to_session,
+    add_thread_reply_to_session,
+};
 use crate::syntax::SyntaxHighlighter;
 use crate::theme::Theme;
 use crate::update::UpdateInfo;
@@ -1404,6 +1407,8 @@ pub struct App {
     pub comment_is_file_level: bool,
     pub comment_line: Option<(u32, LineSide)>,
     pub editing_comment_id: Option<String>,
+    /// Thread id while composing or editing a reply draft.
+    pub comment_reply_thread: Option<String>,
 
     pub visual_selection: Option<VisualSelection>,
     /// True once the active mouse drag has actually moved off the press cell.
@@ -1878,6 +1883,9 @@ pub enum CommentNavigatorKey {
     },
     RemoteReview {
         summary_idx: usize,
+    },
+    UnplacedReply {
+        reply_idx: usize,
     },
 }
 

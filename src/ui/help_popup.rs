@@ -644,7 +644,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  c         ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Add line comment"),
+            Span::raw("Add line comment (reply on a GitHub thread)"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -680,6 +680,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Delete comment at cursor"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  t         ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Toggle resolve on post for the reply draft at cursor"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -1003,6 +1010,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("  Hide remote comments in PR mode"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :resolve  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Toggle resolve on post for the reply draft at cursor"),
         ]),
         Line::from(vec![
             Span::styled(
