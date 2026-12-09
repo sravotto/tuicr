@@ -639,6 +639,7 @@ impl App {
             forge_review_threads: Vec::new(),
             forge_review_summaries: Vec::new(),
             forge_review_threads_loading: false,
+            forge_review_threads_failed: false,
             pr_threads_rx: None,
             pending_draft_delete: None,
             pr_draft_delete_rx: None,

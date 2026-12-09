@@ -670,8 +670,13 @@ where
             .run_with_stdin(&args, &serde_json::to_string(&payload)?)
             .map_err(|err| map_create_review_error(err, host))?;
         let mut review = parse_create_review_response(&output)?;
-        let node_id = parse_review_node_id(&output)?;
         let review_endpoint = format!("{reviews_endpoint}/{}", review.id);
+        let node_id = match parse_review_node_id(&output) {
+            Ok(node_id) => node_id,
+            Err(cause) => {
+                return Err(self.roll_back_pending_review(pr, &review_endpoint, &review, cause));
+            }
+        };
 
         let posted = self.post_replies_and_publish(
             pr,
@@ -751,7 +756,11 @@ where
                 "-".to_string(),
             ];
             push_hostname(&mut args, host);
-            let body = serde_json::json!({ "event": event, "body": request.body });
+            // GitHub may reject an empty body on a COMMENT event.
+            let mut body = serde_json::json!({ "event": event });
+            if !request.body.is_empty() {
+                body["body"] = request.body.into();
+            }
             let output = self
                 .runner
                 .run_with_stdin(&args, &body.to_string())
@@ -2965,6 +2974,7 @@ Match host github-work
     struct ReplyRunner {
         calls: Mutex<Vec<(Vec<String>, String)>>,
         fail_on: &'static [&'static str],
+        omit_node_id: bool,
     }
 
     impl ReplyRunner {
@@ -2998,8 +3008,17 @@ Match host github-work
                     stderr: format!("{kind} exploded"),
                 });
             }
+            if kind == "reply" {
+                // Distinct ids so tests can check each local reply's pairing.
+                let n = self.kinds().iter().filter(|k| *k == "reply").count();
+                return Ok(format!(
+                    r#"{{"data":{{"addPullRequestReviewThreadReply":{{"comment":{{"id":"PRRC_r{n}"}}}}}}}}"#
+                ));
+            }
+            if kind == "review" && self.omit_node_id {
+                return Ok(r#"{"id":1001,"html_url":"https://github.com/agavra/tuicr/pull/125#pullrequestreview-1001","state":"PENDING"}"#.to_string());
+            }
             Ok(match kind {
-                "reply" => r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"PRRC_r1"}}}}"#,
                 "resolve" => r#"{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_1"}}}}"#,
                 "events" => r#"{"id":1001,"state":"COMMENTED"}"#,
                 "delete" => "{}",
@@ -3058,6 +3077,18 @@ Match host github-work
         GitHubGhBackend<ReplyRunner>,
         Result<crate::forge::traits::ReviewWithRepliesOutcome>,
     ) {
+        submit_replies_with_body(runner, event, replies, "review body")
+    }
+
+    fn submit_replies_with_body(
+        runner: ReplyRunner,
+        event: SubmitEvent,
+        replies: &[ThreadReplyPost],
+        body: &str,
+    ) -> (
+        GitHubGhBackend<ReplyRunner>,
+        Result<crate::forge::traits::ReviewWithRepliesOutcome>,
+    ) {
         let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
         let details = PullRequestDetails {
             repository: repo(),
@@ -3081,7 +3112,7 @@ Match host github-work
             event,
             commit_id: "abcdef1234567890",
             base_commit_id: None,
-            body: "review body",
+            body,
             comments: &[],
         };
         let result = backend.create_review_with_replies(&details, request, replies);
@@ -3111,7 +3142,7 @@ Match host github-work
             outcome.reply_ids,
             [
                 ("c1".to_string(), "PRRC_r1".to_string()),
-                ("c2".to_string(), "PRRC_r1".to_string())
+                ("c2".to_string(), "PRRC_r2".to_string())
             ]
         );
         assert!(outcome.resolve_failures.is_empty());
@@ -3131,6 +3162,36 @@ Match host github-work
         assert_eq!(events["event"], "COMMENT");
         assert_eq!(events["body"], "review body");
         assert!(calls[4].0.join(" ").contains("threadId=PRRT_1"));
+    }
+
+    #[test]
+    fn should_delete_pending_review_when_node_id_is_missing() {
+        let runner = ReplyRunner {
+            omit_node_id: true,
+            ..ReplyRunner::default()
+        };
+        let (backend, result) = submit_replies(runner, SubmitEvent::Comment, &[reply_post(false)]);
+        let err = result.unwrap_err().to_string();
+
+        assert!(err.contains("Submit failed and was rolled back"), "{err}");
+        assert!(err.contains("node_id"), "{err}");
+        assert_eq!(backend.runner.kinds(), ["review", "delete"]);
+    }
+
+    #[test]
+    fn should_omit_empty_body_from_events_post() {
+        let (backend, result) = submit_replies_with_body(
+            ReplyRunner::default(),
+            SubmitEvent::Comment,
+            &[reply_post(false)],
+            "",
+        );
+        result.unwrap();
+
+        let calls = backend.runner.calls.lock().unwrap();
+        let events: serde_json::Value = serde_json::from_str(&calls[2].1).unwrap();
+        assert_eq!(events["event"], "COMMENT");
+        assert!(events.get("body").is_none(), "{events}");
     }
 
     #[test]

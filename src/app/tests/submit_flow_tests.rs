@@ -2906,6 +2906,37 @@ fn should_block_submit_for_reply_to_missing_thread() {
 }
 
 #[test]
+fn should_block_reply_submit_while_threads_load() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.forge_review_threads_loading = true;
+    add_reply(&mut app, "T1", false);
+
+    app.start_submit(SubmitEvent::Comment);
+
+    assert_nothing_to_submit(&app);
+    assert_eq!(
+        app.message.as_ref().expect("warning").content,
+        "Cannot submit: review threads are still loading"
+    );
+}
+
+#[test]
+fn should_block_reply_submit_after_thread_fetch_error() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    add_reply(&mut app, "T1", false);
+    deliver_matching_pr_threads_event(&mut app, Err("boom".to_string()), Ok(Vec::new()));
+    app.poll_pr_threads_events();
+
+    app.start_submit(SubmitEvent::Comment);
+
+    assert_nothing_to_submit(&app);
+    assert_eq!(
+        app.message.as_ref().expect("warning").content,
+        "Cannot submit: could not load review threads; reload before submitting"
+    );
+}
+
+#[test]
 fn should_keep_replies_under_narrowed_commit_selection() {
     let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
     app.pr_commits = vec![pr_commit("abcdef0123"), pr_commit("deadbeef02")];
@@ -2948,7 +2979,7 @@ fn should_lock_replies_with_remote_ids_on_success() {
     assert_eq!(msg.message_type, MessageType::Info);
     assert!(
         msg.content
-            .contains("Submitted GitHub review #1001: 0 inline, 0 moved to summary, 1 replies"),
+            .contains("Submitted GitHub review #1001: 0 inline, 0 moved to summary, 1 reply"),
         "{}",
         msg.content
     );
@@ -2973,7 +3004,10 @@ fn should_warn_on_resolve_failures() {
     assert!(app.session.thread_replies[0].comment.is_locked());
     let msg = app.message.as_ref().expect("warning");
     assert_eq!(msg.message_type, MessageType::Warning);
-    assert_eq!(msg.content, "Submitted, but could not resolve 1 thread(s)");
+    assert_eq!(
+        msg.content,
+        "Submitted GitHub review #1001: 0 inline, 0 moved to summary, 1 reply, but could not resolve 1 thread(s)"
+    );
 }
 
 #[test]

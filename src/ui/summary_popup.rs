@@ -153,6 +153,33 @@ fn collect_pending_comments(app: &App) -> Vec<PendingComment<'_>> {
         );
     }
 
+    // A bare `:submit` skips the confirm modal, so this is the last list of
+    // replies before they post.
+    for reply in &app.session.thread_replies {
+        let thread = app
+            .forge_review_threads
+            .iter()
+            .find(|thread| thread.id == reply.thread_id);
+        let target = match thread {
+            Some(thread) => match thread.line {
+                Some(line) => format!("{}:{line}", thread.path),
+                None => thread.path.clone(),
+            },
+            None => format!("thread {}", reply.thread_id),
+        };
+        let resolve = if reply.resolve_on_post {
+            " (resolve on post)"
+        } else {
+            ""
+        };
+        push_if_pending(
+            &mut pending,
+            format!("Reply to {target}{resolve}"),
+            &reply.comment,
+            None,
+        );
+    }
+
     let mut files: Vec<_> = app.session.files.iter().collect();
     files.sort_by_key(|(path, _)| path.as_os_str().to_os_string());
     for (path, review) in files {
@@ -722,6 +749,35 @@ mod tests {
         assert!(app.summary_state.comment_ids.is_empty());
         app.enter_summary_mode();
         assert!(!app.delete_selected_summary_comment());
+    }
+
+    #[test]
+    fn lists_unlocked_reply_drafts() {
+        let mut app = make_app();
+        let draft = crate::model::ThreadReply::new("PRRT_9", "REPLY_KEEP_MARKER", "agent", true);
+        let draft_id = draft.comment.id.clone();
+        app.session.thread_replies.push(draft);
+        let mut posted =
+            crate::model::ThreadReply::new("PRRT_9", "REPLY_POSTED_MARKER", "agent", false);
+        posted.comment.lifecycle_state = CommentLifecycleState::Submitted;
+        app.session.thread_replies.push(posted);
+
+        let text = buffer_text(&draw_summary(&mut app, 80, 12));
+
+        assert_eq!(app.summary_state.comment_ids, vec![draft_id]);
+        assert!(
+            text.contains("Reply to thread PRRT_9 (resolve on post)"),
+            "{text}"
+        );
+        assert!(text.contains("REPLY_KEEP_MARKER"), "{text}");
+        assert!(!text.contains("REPLY_POSTED_MARKER"), "{text}");
+        assert!(app.delete_selected_summary_comment());
+        assert!(
+            app.session
+                .thread_replies
+                .iter()
+                .all(|r| r.comment.is_locked())
+        );
     }
 
     #[test]

@@ -78,9 +78,14 @@ pub(crate) fn annotation_row_height(app: &App, idx: usize) -> usize {
                     .forge_review_threads
                     .iter()
                     .find(|thread| thread.id == reply.thread_id);
-                comment_panel::format_unplaced_reply_lines(&app.theme, reply, thread)
-                    .into_iter()
-                    .nth(row)
+                comment_panel::format_unplaced_reply_lines(
+                    &app.theme,
+                    reply,
+                    thread,
+                    app.review_threads_loaded(),
+                )
+                .into_iter()
+                .nth(row)
             })
             .map_or(1, |line| formatted_line_height(line, viewport_width)),
 
@@ -1269,6 +1274,7 @@ mod tests {
             59,
             None,
             app.supports_keyboard_enhancement,
+            crate::ui::comment_panel::InputHeader::Comment,
         );
         for (got, want) in rows[start..].iter().zip(&expected) {
             assert_eq!(got.trim_start(), row_text(want).trim_start());
@@ -1306,6 +1312,7 @@ mod tests {
             59,
             None,
             app.supports_keyboard_enhancement,
+            crate::ui::comment_panel::InputHeader::Comment,
         );
         assert_eq!(
             rows[1..=expected.len()]
@@ -1413,6 +1420,7 @@ mod tests {
                 59,
                 None,
                 app.supports_keyboard_enhancement,
+                crate::ui::comment_panel::InputHeader::Comment,
             );
             let inner_x = app.diff_inner_area.unwrap().x;
             let inner_y = app.diff_inner_area.unwrap().y;
@@ -2097,6 +2105,7 @@ mod tests {
             59,
             None,
             app.supports_keyboard_enhancement,
+            crate::ui::comment_panel::InputHeader::Comment,
         );
         assert_eq!(input.cursor_column, 1 + info.column);
         assert!(input.cursor_column > 0);

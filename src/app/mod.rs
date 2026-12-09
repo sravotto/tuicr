@@ -349,9 +349,8 @@ pub enum AnnotatedLine {
         side: LineSide,
         comment_idx: usize,
     },
-    /// A read-only line of a rendered remote review thread. Cursor cannot
-    /// edit or reply to these in v1; the annotation is informational so
-    /// hit-testing and scroll math stay correct.
+    /// A line of a rendered remote review thread. The thread itself is
+    /// read-only; `c` on it starts a reply draft where the forge supports it.
     RemoteThreadLine {
         thread_idx: usize,
         /// The root comment or reply whose rendered box row this is.
@@ -1488,6 +1487,9 @@ pub struct App {
     /// hint and skips re-fetch if `:e` is hit again before the first
     /// fetch lands.
     pub forge_review_threads_loading: bool,
+    /// The last remote-thread fetch for this head failed, so an empty
+    /// `forge_review_threads` does not mean the PR has no threads.
+    pub forge_review_threads_failed: bool,
     /// Background-thread channel that delivers remote-thread fetch results.
     /// `Receiver` is only present while a fetch is in flight.
     pub pr_threads_rx: Option<std::sync::mpsc::Receiver<PrThreadsEvent>>,

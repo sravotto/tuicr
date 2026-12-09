@@ -2815,6 +2815,30 @@ mod tests {
     }
 
     #[test]
+    fn should_omit_locked_reply_drafts() {
+        let mut session = pr_session();
+        let mut posted = ThreadReply::new("t1", "Already posted.", "agent", false);
+        posted.comment.lifecycle_state = crate::model::comment::CommentLifecycleState::Submitted;
+        session.thread_replies.push(posted);
+        let mut pushed = ThreadReply::new("t1", "Pending on GitHub.", "agent", false);
+        pushed.comment.lifecycle_state = crate::model::comment::CommentLifecycleState::PushedDraft;
+        session.thread_replies.push(pushed);
+        let thread = sample_remote_thread("t1", "bob", "reword", 2, false);
+
+        let markdown = export_threads(&session, &[thread]);
+
+        assert!(
+            markdown.contains(
+                "   thread: t1
+"
+            ),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("Already posted."), "{markdown}");
+        assert!(!markdown.contains("Pending on GitHub."), "{markdown}");
+    }
+
+    #[test]
     fn should_keep_crlf_reply_inside_item() {
         let mut session = pr_session();
         session.thread_replies.push(ThreadReply::new(

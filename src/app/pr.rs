@@ -69,6 +69,7 @@ impl App {
         self.forge_review_threads = Vec::new();
         self.forge_review_summaries = Vec::new();
         self.forge_review_threads_loading = false;
+        self.forge_review_threads_failed = false;
         self.pr_threads_rx = None;
         // Results fetched for the previous PR must not land in this one.
         self.pr_reload_state = None;
@@ -79,6 +80,7 @@ impl App {
         // refreshed by future `gh pr view` calls in PR 6.
         self.current_pr_head = Some(details.head_sha.clone());
         self.input_mode = InputMode::Normal;
+        self.comment_reply_thread = None;
         self.file_picker = FilePickerState::default();
         // A prompt raised on the selector (e.g. a Sessions-tab delete) while
         // the PR was loading belongs to a screen that is now gone.
@@ -176,6 +178,7 @@ impl App {
         self.forge_review_threads = Vec::new();
         self.forge_review_summaries = Vec::new();
         self.forge_review_threads_loading = false;
+        self.forge_review_threads_failed = false;
         self.pr_threads_rx = None;
         self.pr_reload_state = None;
         self.pr_reload_rx = None;
@@ -1307,6 +1310,7 @@ impl App {
     ) {
         self.forge_review_threads.clear();
         self.forge_review_threads_loading = true;
+        self.forge_review_threads_failed = false;
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.pr_threads_rx = Some(rx);
@@ -1391,6 +1395,7 @@ impl App {
                     }
                     Err(e) => {
                         self.forge_review_threads = Vec::new();
+                        self.forge_review_threads_failed = true;
                         self.set_warning(format!("Failed to load remote comments: {e}"));
                         had_error = true;
                     }
@@ -1848,6 +1853,7 @@ impl App {
             Ok(t) => self.forge_review_threads = crate::forge::remote_comments::dedupe_threads(t),
             Err(e) => {
                 self.forge_review_threads = Vec::new();
+                self.forge_review_threads_failed = true;
                 self.set_warning(format!("Failed to load remote comments: {e}"));
                 fetched = false;
             }

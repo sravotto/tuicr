@@ -390,3 +390,44 @@ fn should_draw_reply_editor_in_place_of_unplaced_reply() {
         Some((3, 3))
     );
 }
+
+#[test]
+fn should_label_unplaced_reply_neutrally_while_threads_load() {
+    let (_reviews, mut app) = github_app();
+    push_reply(&mut app, "GONE", "orphan");
+    app.forge_review_threads_loading = true;
+    app.rebuild_annotations();
+
+    let rows = render_rows(&mut app, DiffViewMode::Unified);
+
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("reply draft · thread GONE")),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("not found")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn should_save_line_comment_after_reload_interrupts_reply() {
+    let (_reviews, mut app) = github_app();
+    cursor_on(&mut app, on_thread);
+    press(&mut app, "c");
+    assert_eq!(app.comment_reply_thread.as_deref(), Some("T1"));
+    // A PR or local reload forces Normal mode without `exit_comment_mode`.
+    app.input_mode = InputMode::Normal;
+    cursor_on(&mut app, |annotation| {
+        matches!(annotation, AnnotatedLine::DiffLine { .. })
+    });
+
+    press(&mut app, "c");
+    app.comment_buffer = "note".to_string();
+    app.save_comment();
+
+    assert!(app.session.thread_replies.is_empty());
+    let review = &app.session.files[std::path::Path::new("a.rs")];
+    assert_eq!(review.line_comments.values().flatten().count(), 1);
+}

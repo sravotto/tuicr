@@ -357,6 +357,13 @@ fn build_add_request_parts(options: AddCommentOptions) -> Result<AddRequestParts
         });
     }
 
+    // Clap enforces this for `--resolve`; JSON input bypasses clap.
+    if resolve {
+        return Err(TuicrError::InvalidInput(
+            "resolve requires reply_to".to_string(),
+        ));
+    }
+
     let target = match target {
         Some(target) => target,
         None => build_comment_target(file, line, end_line, side)?,
@@ -1421,6 +1428,15 @@ mod tests {
         .expect("reply with a file target must fail");
         assert!(matches!(&err, TuicrError::InvalidInput(msg)
             if msg == "reply_to cannot be combined with a file or line target"));
+    }
+
+    #[test]
+    fn should_reject_json_resolve_without_reply_to() {
+        let err = build_add_request_parts(reply_options(Some(r#"{"resolve":true,"content":"x"}"#)))
+            .err()
+            .expect("resolve without reply_to must fail");
+        assert!(matches!(&err, TuicrError::InvalidInput(msg)
+            if msg == "resolve requires reply_to"));
     }
 
     #[test]

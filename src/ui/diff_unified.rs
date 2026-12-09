@@ -375,6 +375,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                                     .as_ref()
                                                     .map(|(t, w)| (t.as_str(), *w)),
                                                 app.supports_keyboard_enhancement,
+                                                comment_panel::InputHeader::Comment,
                                             );
                                         input.cursor_logical_line =
                                             Some(line_idx + cursor_info.line_offset);
@@ -504,6 +505,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         .as_ref()
                                         .map(|(t, w)| (t.as_str(), *w)),
                                     app.supports_keyboard_enhancement,
+                                    comment_panel::InputHeader::Comment,
                                 );
                             input.cursor_logical_line = Some(line_idx + cursor_info.line_offset);
                             input.cursor_column = 1 + cursor_info.column;
@@ -563,6 +565,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                                     .as_ref()
                                                     .map(|(t, w)| (t.as_str(), *w)),
                                                 app.supports_keyboard_enhancement,
+                                                comment_panel::InputHeader::Comment,
                                             );
                                         input.cursor_logical_line =
                                             Some(line_idx + cursor_info.line_offset);
@@ -691,6 +694,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         .as_ref()
                                         .map(|(t, w)| (t.as_str(), *w)),
                                     app.supports_keyboard_enhancement,
+                                    comment_panel::InputHeader::Comment,
                                 );
                             input.cursor_logical_line = Some(line_idx + cursor_info.line_offset);
                             input.cursor_column = 1 + cursor_info.column;

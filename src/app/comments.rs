@@ -36,8 +36,8 @@ impl App {
     }
 
     /// The single on-screen predicate for remote threads: the `:comments`
-    /// visibility, except a thread with a reply draft always shows (muted
-    /// unless active) so the draft is never hidden.
+    /// visibility, except `:comments` cannot hide a thread with a reply draft
+    /// (shown muted unless active). Collapsed or filtered files still hide it.
     pub fn thread_render_decision(&self, thread: &RemoteReviewThread) -> Option<bool> {
         if self
             .session
@@ -82,6 +82,12 @@ impl App {
     /// Indices into `session.thread_replies` of reply drafts with no thread box
     /// in the diff: the thread is missing, has no line, or its file is not in
     /// `diff_files`.
+    /// Whether `forge_review_threads` is this head's fetched list, so a reply
+    /// whose thread is absent really targets a missing thread.
+    pub fn review_threads_loaded(&self) -> bool {
+        !self.forge_review_threads_loading && !self.forge_review_threads_failed
+    }
+
     pub fn unplaced_thread_replies(&self) -> Vec<usize> {
         self.session
             .thread_replies
@@ -1127,6 +1133,7 @@ impl App {
         self.comment_is_review_level = false;
         self.comment_is_file_level = file_level;
         self.comment_line = line;
+        self.comment_reply_thread = None;
     }
 
     /// Open the comment editor on a new reply to `thread_id` (resolve off).
@@ -1174,6 +1181,7 @@ impl App {
         self.comment_line = None;
         self.comment_line_range = None;
         self.editing_comment_id = None;
+        self.comment_reply_thread = None;
     }
 
     pub fn exit_comment_mode(&mut self) {

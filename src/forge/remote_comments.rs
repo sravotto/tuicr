@@ -1,9 +1,9 @@
 //! Remote review comment/thread models.
 //!
 //! These types carry existing GitHub review discussions into the App for
-//! read-only display, filtering, and export. They are deliberately
-//! source-of-truth-on-remote: we never mutate, reply to, or persist them
-//! locally past the in-memory cache.
+//! display, filtering, and export. They are source-of-truth-on-remote: never
+//! mutated or persisted past the in-memory cache. Replies are local drafts
+//! (`model::ThreadReply`) until submit posts them.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

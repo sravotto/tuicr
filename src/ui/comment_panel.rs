@@ -193,6 +193,15 @@ pub struct CommentTypePresentation {
     pub color: Color,
 }
 
+/// The comment editor's header lead.
+#[derive(Clone, Copy)]
+pub enum InputHeader {
+    /// `╭── Add`/`Edit`, with the type badge and type hint.
+    Comment,
+    /// `top` then `↳ reply`; replies carry no comment type.
+    Reply(&'static str),
+}
+
 /// Format a comment input as multiple lines with a box border for inline editing.
 /// This mimics the normal comment display but shows it's being edited.
 ///
@@ -209,6 +218,7 @@ pub fn format_comment_input_lines(
     width: usize,
     vim_mode: Option<(&str, bool)>,
     supports_keyboard_enhancement: bool,
+    header: InputHeader,
 ) -> (Vec<Line<'static>>, CommentCursorInfo) {
     let type_style = styles::comment_type_style(theme, comment_type.color);
     let border_style = styles::comment_border_style(theme, comment_type.color);
@@ -243,14 +253,24 @@ pub fn format_comment_input_lines(
 
     // Top border with type label and hints. In vim mode the hints describe the
     // modal bindings and a `[MODE]` tag is shown after the type label.
+    let type_hint = match header {
+        InputHeader::Comment => "Tab/S-Tab:type ",
+        InputHeader::Reply(_) => "",
+    };
     let hint = match vim_mode {
         Some(_) => "(i:insert  Alt-Enter:save  Esc:normal  :w save  :q discard)".to_string(),
-        None => format!("(Tab/S-Tab:type Enter:save {newline_hint}:newline Esc:cancel)"),
+        None => format!("({type_hint}Enter:save {newline_hint}:newline Esc:cancel)"),
     };
-    let mut header_spans = vec![
-        Span::styled(top_prefix, border_style),
-        Span::styled(format!("{action} "), styles::dim_style(theme)),
-    ];
+    let mut header_spans = match header {
+        InputHeader::Comment => vec![
+            Span::styled(top_prefix, border_style),
+            Span::styled(format!("{action} "), styles::dim_style(theme)),
+        ],
+        InputHeader::Reply(top) => vec![
+            Span::styled(top, border_style),
+            Span::styled("↳ reply ", border_style),
+        ],
+    };
     // `None` has an empty label — show no `[TYPE]` badge while composing.
     if !comment_type.label.is_empty() {
         header_spans.push(Span::styled(
@@ -517,13 +537,16 @@ fn draft_body_lines(content: &str, border: Style, body: Style) -> Vec<Line<'stat
 
 /// A reply draft whose thread has no box in the diff, drawn in the
 /// review-level section and labelled with where its thread is (or is not).
+/// Until `threads_loaded`, an absent thread is not yet known to be missing.
 pub fn format_unplaced_reply_lines(
     theme: &Theme,
     reply: &ThreadReply,
     thread: Option<&crate::forge::remote_comments::RemoteReviewThread>,
+    threads_loaded: bool,
 ) -> Vec<Line<'static>> {
     let draft_style = styles::comment_border_style(theme, theme.fg_secondary);
     let label = match thread {
+        None if !threads_loaded => format!("reply draft · thread {} ", reply.thread_id),
         None => format!("reply draft · thread {} not found ", reply.thread_id),
         Some(thread) => match thread.line {
             Some(line) => format!("reply draft · {}:{line} ", thread.path),
@@ -587,7 +610,7 @@ fn reply_editor_lines(
     is_editing: bool,
 ) -> (Vec<Line<'static>>, CommentCursorInfo) {
     let color = app.theme.fg_secondary;
-    let (mut lines, cursor) = format_comment_input_lines(
+    format_comment_input_lines(
         &app.theme,
         CommentTypePresentation {
             label: String::new(),
@@ -602,20 +625,8 @@ fn reply_editor_lines(
             .as_ref()
             .map(|(text, warn)| (text.as_str(), *warn)),
         app.supports_keyboard_enhancement,
-    );
-    // An empty label leaves the corner and the `Add`/`Edit` word as spans 0 and 1.
-    let style = styles::comment_border_style(&app.theme, color);
-    lines[0].spans.splice(
-        0..2,
-        [Span::styled(top, style), Span::styled("↳ reply ", style)],
-    );
-    // Replies carry no comment type.
-    for span in &mut lines[0].spans {
-        if let Some(rest) = span.content.strip_prefix("(Tab/S-Tab:type ") {
-            span.content = format!("({rest}").into();
-        }
-    }
-    (lines, cursor)
+        InputHeader::Reply(top),
+    )
 }
 
 fn reply_being_edited(app: &App, reply: &ThreadReply) -> bool {
@@ -654,14 +665,14 @@ pub(crate) fn thread_box_rows(
                 return Some((rows, None));
             };
             let owners = &thread_display_rows(thread, &replies)[..footer];
-            let start = owners
-                .iter()
-                .position(|row| *row == ThreadRow::Reply(edited))?;
-            let end = owners
-                .iter()
-                .rposition(|row| *row == ThreadRow::Reply(edited))?
-                + 1;
-            (start, end)
+            let is_edited = |row: &ThreadRow| *row == ThreadRow::Reply(edited);
+            let (Some(start), Some(last)) = (
+                owners.iter().position(is_edited),
+                owners.iter().rposition(is_edited),
+            ) else {
+                return Some((rows, None));
+            };
+            (start, last + 1)
         }
     };
     let (mut editor, cursor) = reply_editor_lines(app, "    ├── ", start != end);
@@ -697,7 +708,7 @@ pub(crate) fn unplaced_reply_rows(
         .forge_review_threads
         .iter()
         .find(|thread| thread.id == reply.thread_id);
-    let rows = format_unplaced_reply_lines(&app.theme, reply, thread);
+    let rows = format_unplaced_reply_lines(&app.theme, reply, thread, app.review_threads_loaded());
     if !reply_being_edited(app, reply) {
         return (rows, None);
     }
@@ -1137,6 +1148,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1186,6 +1198,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1215,6 +1228,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1243,6 +1257,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1272,6 +1287,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1300,6 +1316,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1329,6 +1346,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
 
         // then
@@ -1353,6 +1371,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         );
         let header = lines[0]
             .spans
@@ -1379,6 +1398,7 @@ mod tests {
             80,
             None,
             false,
+            InputHeader::Comment,
         );
         let header = lines[0]
             .spans
@@ -1425,6 +1445,7 @@ mod tests {
             80,
             None,
             true,
+            InputHeader::Comment,
         )
         .0
     }
@@ -1709,11 +1730,23 @@ mod tests {
     fn should_label_unplaced_reply_by_thread_location() {
         let reply = crate::model::ThreadReply::new("PRRT_9", "Orphan.", "agent", false);
 
-        let missing = line_texts(&format_unplaced_reply_lines(&test_theme(), &reply, None));
+        let missing = line_texts(&format_unplaced_reply_lines(
+            &test_theme(),
+            &reply,
+            None,
+            true,
+        ));
         let placed = line_texts(&format_unplaced_reply_lines(
             &test_theme(),
             &reply,
             Some(&reply_thread()),
+            true,
+        ));
+        let pending = line_texts(&format_unplaced_reply_lines(
+            &test_theme(),
+            &reply,
+            None,
+            false,
         ));
 
         assert!(
@@ -1723,6 +1756,10 @@ mod tests {
         assert!(
             placed[0].contains("reply draft · src/lib.rs:1"),
             "{placed:?}"
+        );
+        assert!(
+            pending[0].contains("reply draft · thread PRRT_9 ─"),
+            "{pending:?}"
         );
         assert_eq!(missing[1], "    │  Orphan.");
         assert_eq!(

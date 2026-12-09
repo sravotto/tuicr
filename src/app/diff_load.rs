@@ -536,6 +536,7 @@ impl App {
         self.revision_review = None;
         self.clear_commit_pane();
         self.input_mode = InputMode::Normal;
+        self.comment_reply_thread = None;
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
         self.clear_expanded_gaps();
@@ -1403,6 +1404,7 @@ impl App {
         self.diff_source = DiffSource::StagedUnstagedAndCommits(selected_ids);
         self.revision_review = None;
         self.input_mode = InputMode::Normal;
+        self.comment_reply_thread = None;
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
 

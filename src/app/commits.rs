@@ -1168,6 +1168,7 @@ impl App {
         self.diff_source = DiffSource::CommitRange(selected_ids);
         self.revision_review = None;
         self.input_mode = InputMode::Normal;
+        self.comment_reply_thread = None;
 
         // Reset navigation state
         self.reset_diff_state();

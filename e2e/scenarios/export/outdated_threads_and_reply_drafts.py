@@ -28,6 +28,8 @@ def main(s: Scenario) -> None:
         keep=True,
     )
     tui.wait_for("PR Description", 20)
+    # The draft forces its outdated thread visible once the threads load; exporting earlier misses the thread.
+    tui.wait_for("↳ @agent reply draft")
     tui.cmd("clip")
     tui.wait_exit()
     raw = out.read_bytes()

@@ -168,6 +168,16 @@ impl App {
         } else {
             Vec::new()
         };
+        if !replies.is_empty() && self.forge_review_threads_loading {
+            self.set_warning("Cannot submit: review threads are still loading");
+            return;
+        }
+        if !replies.is_empty() && self.forge_review_threads_failed {
+            self.set_warning(
+                "Cannot submit: could not load review threads; reload before submitting",
+            );
+            return;
+        }
         let orphaned = replies
             .iter()
             .filter(|reply| {
@@ -678,6 +688,7 @@ impl App {
         let summary_count = in_flight.moved_to_summary_count;
         let reply_count = match in_flight.replies.len() {
             0 => String::new(),
+            1 => ", 1 reply".to_string(),
             n => format!(", {n} replies"),
         };
         let forge_name = self.forge_display_name();
@@ -711,7 +722,7 @@ impl App {
             self.set_message(message);
         } else {
             self.set_warning(format!(
-                "Submitted, but could not resolve {} thread(s)",
+                "{message}, but could not resolve {} thread(s)",
                 resolve_failures.len()
             ));
         }
@@ -724,7 +735,8 @@ impl App {
     /// level — from `LocalDraft` to `Submitted` (or `PushedDraft` for
     /// `:submit draft`) and stamp `remote_review_id`. The comments stay in
     /// the session so the user keeps seeing their work; they're pruned by
-    /// `prune_locked_comments` when remote threads are next fetched.
+    /// `prune_locked_comments` and `prune_posted_replies` when remote threads
+    /// are next fetched.
     pub fn apply_submit_success(
         &mut self,
         in_flight: &SubmitInFlightState,

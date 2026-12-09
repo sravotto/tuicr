@@ -24,6 +24,7 @@ clipboard for your agent.
 - **Review tracking.** Mark files or hunks reviewed. The marks persist across sessions.
 - **git, jj and Mercurial.** Uncommitted changes, commit ranges, or a forge PR/MR.
 - **Two ways out.** Copy numbered, agent-ready markdown, or push a real inline review to six forges.
+- **GitHub thread replies.** Draft replies to existing review threads (you or an agent) and post them with the review.
 
 ## Install
 

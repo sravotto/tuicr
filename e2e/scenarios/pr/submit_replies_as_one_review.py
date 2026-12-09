@@ -23,6 +23,8 @@ def main(s: Scenario) -> None:
         "Added.",
     )
     tui = s.pr_open("thread_replies", keep=True)
+    # Submit refuses replies until the review threads load.
+    tui.wait_for("↳ @agent reply draft")
     tui.cmd("submit comment").wait_for("Submit review to GitHub").expect("Inline: 1").expect("Replies: 1")
     tui.expect("src/greet.rs:1 .*@carol .*add a test for the error path.*resolve on post")
     tui.keys("y").wait_for("Submitted GitHub review #1001", 15)

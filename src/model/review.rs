@@ -457,7 +457,7 @@ impl ReviewSession {
     }
 
     /// Drops locked replies once a fetched thread shows them; until then they
-    /// are the only copy (G5).
+    /// are the only copy (G5a).
     pub fn prune_posted_replies(&mut self, threads: &[RemoteReviewThread]) {
         let seen: std::collections::HashSet<&str> = threads
             .iter()

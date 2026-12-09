@@ -12,6 +12,8 @@ def main(s: Scenario) -> None:
     pr_comment(s.pr_open("thread_replies"), "inline note").quit()
     s.cli("review", "add", "--session", slug, "--reply-to", "PRRT_3", "--resolve", "--username", "agent", "Added.")
     tui = s.pr_open("thread_replies", keep=True)
+    # Submit refuses replies until the review threads load.
+    tui.wait_for("↳ @agent reply draft")
     tui.cmd("submit draft").wait_for("Push pending GitHub review").expect("Replies: 1").keys("y")
     tui.wait_for("Pushed pending GitHub review #1001", 15)
     tui.forge_expect("addPullRequestReviewThreadReply")

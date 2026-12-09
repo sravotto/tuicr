@@ -327,9 +327,8 @@ it in a split pane as above) or a saved session, or the slug will not resolve.
 
    `--resolve` resolves the thread when the reply is posted; use it only for
    threads the change fully addresses. The user can toggle it in tuicr (`t` or
-   `:resolve`), edit with `i`, or delete with `dd`.
-4. Remove a mistaken draft with
-   `tuicr review delete --session <slug> --comment-id <id>`.
+   `:resolve`), edit with `i`, or delete with `dd`; you remove a mistaken
+   draft with `tuicr review delete --session <slug> --comment-id <id>`.
 
 Do not cite a fixup commit SHA in a reply unless the replies will be posted
 before autosquash; describe the change instead.

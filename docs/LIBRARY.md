@@ -71,4 +71,4 @@ Notes:
 - `ReviewStore::with_reviews_dir` points the store at another reviews directory, which is useful
   for tests.
 
-These examples are compiled as a doctest (`cargo test --doc`), so it stays in sync with the API.
+These examples are compiled as doctests (`cargo test --doc`), so they stay in sync with the API.

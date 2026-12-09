@@ -385,7 +385,8 @@ ask first and `ZZ` copies without asking. Set `copy_on_quit = "always"` to never
 `copy_on_quit = "never"` to quit without copying, for example when an agent reads the comments
 through `tuicr review`. `--stdout` always exports to stdout regardless of this setting.
 
-The summary replaces the diff while leaving the file sidebar visible when it is open. The first
+The summary also lists unposted GitHub thread reply drafts (`Reply to <path:line>`); they have no
+jump target, but `dd` deletes them. The summary replaces the diff while leaving the file sidebar visible when it is open. The first
 pending comment is selected when the summary opens. Use `j`/`k` to select the next
 or previous comment and `g`/`G` to select the first or last; the view scrolls automatically to
 keep the selection visible. `Ctrl-d`/`Ctrl-u` and `Ctrl-f`/`Ctrl-b` (or `PageDown`/`PageUp`)

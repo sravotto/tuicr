@@ -1704,6 +1704,7 @@ fn add_comments_to_line(
                             .as_ref()
                             .map(|(t, w)| (t.as_str(), *w)),
                         ctx.app.supports_keyboard_enhancement,
+                        comment_panel::InputHeader::Comment,
                     );
                     let box_top_row = line_idx;
                     let box_end = line_idx + input_lines.len().saturating_sub(1);
@@ -1793,6 +1794,7 @@ fn add_comments_to_line(
                 .as_ref()
                 .map(|(t, w)| (t.as_str(), *w)),
             ctx.app.supports_keyboard_enhancement,
+            comment_panel::InputHeader::Comment,
         );
         let box_top_row = line_idx;
         let box_end = line_idx + input_lines.len().saturating_sub(1);

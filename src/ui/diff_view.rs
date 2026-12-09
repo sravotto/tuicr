@@ -1488,6 +1488,7 @@ pub(super) fn append_review_comments_section<'a>(
                 .as_ref()
                 .map(|(t, w)| (t.as_str(), *w)),
             app.supports_keyboard_enhancement,
+            comment_panel::InputHeader::Comment,
         )
     };
 
@@ -1634,6 +1635,7 @@ pub(super) fn append_file_preamble<'a>(
                 .as_ref()
                 .map(|(t, w)| (t.as_str(), *w)),
             app.supports_keyboard_enhancement,
+            comment_panel::InputHeader::Comment,
         )
     };
 
