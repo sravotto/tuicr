@@ -1216,8 +1216,17 @@ struct StoredComment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StoredCommentLocation {
     Review,
-    File { path: PathBuf },
-    Line { path: PathBuf, line: u32 },
+    File {
+        path: PathBuf,
+    },
+    Line {
+        path: PathBuf,
+        line: u32,
+    },
+    ThreadReply {
+        thread_id: String,
+        resolve_on_post: bool,
+    },
 }
 
 /// Pending "press again to confirm" state for the vim comment box. A first

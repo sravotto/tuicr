@@ -535,6 +535,11 @@ impl App {
                 .review_comments
                 .get(index)
                 .is_some_and(|c| c.is_locked()),
+            CommentLocation::ThreadReply { index } => self
+                .session
+                .thread_replies
+                .get(index)
+                .is_some_and(|reply| reply.comment.is_locked()),
             CommentLocation::File { path, index } => self
                 .session
                 .files
@@ -640,6 +645,11 @@ impl App {
                 .review_comments
                 .get(index)
                 .map(|c| c.content.clone()),
+            CommentLocation::ThreadReply { index } => self
+                .session
+                .thread_replies
+                .get(index)
+                .map(|reply| reply.comment.content.clone()),
             CommentLocation::File { path, index } => self
                 .session
                 .files
@@ -772,6 +782,7 @@ impl App {
         }
         let message = match location {
             CommentLocation::Review { .. } => "Review comment deleted".to_string(),
+            CommentLocation::ThreadReply { .. } => "Reply deleted".to_string(),
             CommentLocation::File { .. } => "Comment deleted".to_string(),
             CommentLocation::Line { line, .. } => format!("Comment on line {line} deleted"),
         };
@@ -989,7 +1000,8 @@ impl App {
                     }
                 }
             }
-            None => {}
+            // Reply editing arrives with the thread-reply UI.
+            Some(CommentLocation::ThreadReply { .. }) | None => {}
         }
 
         false

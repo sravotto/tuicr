@@ -560,6 +560,7 @@ impl App {
 
     fn comment_count(session: &ReviewSession) -> usize {
         session.review_comments.len()
+            + session.thread_replies.len()
             + session
                 .files
                 .values()
@@ -575,6 +576,19 @@ impl App {
                 StoredComment {
                     location: StoredCommentLocation::Review,
                     comment: comment.clone(),
+                },
+            );
+        }
+
+        for reply in &session.thread_replies {
+            comments.insert(
+                reply.comment.id.clone(),
+                StoredComment {
+                    location: StoredCommentLocation::ThreadReply {
+                        thread_id: reply.thread_id.clone(),
+                        resolve_on_post: reply.resolve_on_post,
+                    },
+                    comment: reply.comment.clone(),
                 },
             );
         }
@@ -615,6 +629,16 @@ impl App {
             StoredCommentLocation::Review => {
                 session.review_comments.push(stored.comment);
             }
+            StoredCommentLocation::ThreadReply {
+                thread_id,
+                resolve_on_post,
+            } => {
+                session.thread_replies.push(crate::model::ThreadReply {
+                    thread_id,
+                    resolve_on_post,
+                    comment: stored.comment,
+                });
+            }
             StoredCommentLocation::File { path } => {
                 if let Some(review) = session.files.get_mut(&path) {
                     review.file_comments.push(stored.comment);
@@ -639,6 +663,15 @@ impl App {
             .position(|comment| comment.id == id)
         {
             session.review_comments.remove(index);
+            return true;
+        }
+
+        if let Some(index) = session
+            .thread_replies
+            .iter()
+            .position(|reply| reply.comment.id == id)
+        {
+            session.thread_replies.remove(index);
             return true;
         }
 
@@ -952,9 +985,17 @@ impl App {
 
         // The description is PR metadata, not part of the head's diff, so its
         // reviewed mark carries over to the new head unconditionally.
+        let thread_replies = previous
+            .thread_replies
+            .iter()
+            .filter(|reply| !reply.comment.is_locked())
+            .cloned()
+            .collect();
+
         ReviewSession {
             files,
             review_comments,
+            thread_replies,
             pr_description_reviewed: previous.pr_description_reviewed,
             ..next
         }

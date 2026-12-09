@@ -34,6 +34,7 @@ mod stage_marks_tests;
 mod submit_flow_tests;
 mod target_selector_tests;
 mod theme_picker_tests;
+mod thread_reply_session_tests;
 mod tree_tests;
 mod visual_selection_tests;
 mod worktree_rows_tests;

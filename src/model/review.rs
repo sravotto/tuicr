@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::comment::{Comment, LineSide};
 use super::diff_types::{DiffFile, FileStatus};
+use super::thread_reply::ThreadReply;
 use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::forge::traits::PrSessionKey;
 
@@ -26,6 +27,9 @@ pub(crate) enum CommentLocation {
         path: PathBuf,
         line: u32,
         side: LineSide,
+        index: usize,
+    },
+    ThreadReply {
         index: usize,
     },
 }
@@ -228,6 +232,9 @@ pub struct ReviewSession {
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub review_comments: Vec<Comment>,
+    /// Drafted replies to existing GitHub review threads (PR mode).
+    #[serde(default)]
+    pub thread_replies: Vec<ThreadReply>,
     #[serde(with = "path_codec::map")]
     pub files: HashMap<PathBuf, FileReview>,
     pub session_notes: Option<String>,
@@ -261,6 +268,7 @@ impl ReviewSession {
             created_at: now,
             updated_at: now,
             review_comments: Vec::new(),
+            thread_replies: Vec::new(),
             files: HashMap::new(),
             session_notes: None,
         }
@@ -351,6 +359,16 @@ impl ReviewSession {
                     return true;
                 }
             }
+            CommentLocation::ThreadReply { index } => {
+                if self
+                    .thread_replies
+                    .get(*index)
+                    .is_some_and(|reply| !reply.comment.is_locked())
+                {
+                    self.thread_replies.remove(*index);
+                    return true;
+                }
+            }
             CommentLocation::File { path, index } => {
                 if let Some(review) = self.get_file_mut(path)
                     && review
@@ -391,6 +409,11 @@ impl ReviewSession {
                 return Some(CommentLocation::Review { index });
             }
         }
+        for (index, reply) in self.thread_replies.iter().enumerate() {
+            if reply.comment.id == comment_id {
+                return Some(CommentLocation::ThreadReply { index });
+            }
+        }
         for (path, review) in &self.files {
             for (index, comment) in review.file_comments.iter().enumerate() {
                 if comment.id == comment_id {
@@ -417,11 +440,25 @@ impl ReviewSession {
     }
 
     pub fn has_comments(&self) -> bool {
-        !self.review_comments.is_empty() || self.files.values().any(|f| f.comment_count() > 0)
+        !self.review_comments.is_empty()
+            || !self.thread_replies.is_empty()
+            || self.files.values().any(|f| f.comment_count() > 0)
+    }
+
+    /// Replies drafted for `thread_id`, with their index into `thread_replies`.
+    pub fn thread_replies_for<'a>(
+        &'a self,
+        thread_id: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a ThreadReply)> + 'a {
+        self.thread_replies
+            .iter()
+            .enumerate()
+            .filter(move |(_, reply)| reply.thread_id == thread_id)
     }
 
     pub fn comment_count(&self) -> usize {
         self.review_comments.len()
+            + self.thread_replies.len()
             + self
                 .files
                 .values()
@@ -430,9 +467,10 @@ impl ReviewSession {
     }
 
     pub fn clear_comments(&mut self, scope: ClearScope) -> (usize, usize) {
-        let mut cleared = self.review_comments.len();
+        let mut cleared = self.review_comments.len() + self.thread_replies.len();
         let mut unreviewed = 0;
         self.review_comments.clear();
+        self.thread_replies.clear();
         for file in self.files.values_mut() {
             cleared += file.comment_count();
             file.file_comments.clear();
@@ -467,7 +505,7 @@ impl ReviewSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::comment::{Comment, CommentType};
+    use crate::model::comment::{Comment, CommentLifecycleState, CommentType};
     use crate::model::{DiffHunk, DiffLine, LineOrigin};
 
     // Arbitrary hash value for tests that don't care about the specific hash.
@@ -852,6 +890,81 @@ mod tests {
         "files": {},
         "session_notes": null
     }"##;
+
+    #[test]
+    fn should_load_session_json_without_thread_replies() {
+        // given a legacy session JSON
+        // when
+        let session: ReviewSession = serde_json::from_str(LEGACY_SESSION_JSON).unwrap();
+        // then
+        assert!(session.thread_replies.is_empty());
+    }
+
+    #[test]
+    fn should_roundtrip_thread_reply_json() {
+        // given
+        let mut session = test_session();
+        session
+            .thread_replies
+            .push(ThreadReply::new("PRRT_1", "Fixed.", "Claude", true));
+        // when
+        let json = serde_json::to_string(&session).unwrap();
+        let loaded: ReviewSession = serde_json::from_str(&json).unwrap();
+        // then
+        assert!(json.contains("\"thread_replies\""));
+        assert!(json.contains("\"thread_id\":\"PRRT_1\""));
+        assert!(json.contains("\"resolve_on_post\":true"));
+        assert!(json.contains("\"comment\":{"));
+        assert_eq!(loaded.thread_replies, session.thread_replies);
+    }
+
+    #[test]
+    fn should_count_and_find_thread_replies() {
+        // given a session holding only a reply
+        let mut session = test_session();
+        let reply = ThreadReply::new("PRRT_1", "Fixed.", "Claude", false);
+        let id = reply.comment.id.clone();
+        session.thread_replies.push(reply);
+        // then
+        assert!(session.has_comments());
+        assert_eq!(session.comment_count(), 1);
+        assert!(matches!(
+            session.find_comment_by_id(&id),
+            Some(CommentLocation::ThreadReply { index: 0 })
+        ));
+        assert_eq!(session.thread_replies_for("PRRT_1").count(), 1);
+        assert_eq!(session.thread_replies_for("PRRT_2").count(), 0);
+    }
+
+    #[test]
+    fn should_remove_only_unlocked_thread_reply() {
+        // given an unlocked and a submitted reply
+        let mut session = test_session();
+        session
+            .thread_replies
+            .push(ThreadReply::new("PRRT_1", "Draft.", "Claude", false));
+        let mut submitted = ThreadReply::new("PRRT_1", "Sent.", "Claude", false);
+        submitted.comment.lifecycle_state = CommentLifecycleState::Submitted;
+        session.thread_replies.push(submitted);
+        // then
+        assert!(!session.remove_comment(&CommentLocation::ThreadReply { index: 1 }));
+        assert!(session.remove_comment(&CommentLocation::ThreadReply { index: 0 }));
+        assert_eq!(session.thread_replies.len(), 1);
+    }
+
+    #[test]
+    fn should_clear_thread_replies_with_comments() {
+        // given
+        let mut session = test_session();
+        session
+            .thread_replies
+            .push(ThreadReply::new("PRRT_1", "Fixed.", "Claude", false));
+        // when
+        let result = session.clear_comments(ClearScope::CommentsOnly);
+        // then
+        assert_eq!(result, (1, 0));
+        assert!(session.thread_replies.is_empty());
+    }
 
     #[test]
     fn should_deserialize_pre_pr3_session_without_breakage() {
