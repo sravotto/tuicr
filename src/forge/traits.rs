@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::error::{Result, TuicrError};
 use crate::forge::remote_comments::RemoteReviewThread;
-use crate::forge::submit::SubmitEvent;
+use crate::forge::submit::{SubmitEvent, ThreadReplyPost};
 use crate::model::{DiffLine, FilePatch, FileStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -524,6 +524,16 @@ pub struct GhCreateReviewResponse {
     pub state: String,
 }
 
+/// Result of `ForgeBackend::create_review_with_replies`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewWithRepliesOutcome {
+    pub review: GhCreateReviewResponse,
+    /// (local `comment_id`, remote comment node id) per posted reply.
+    pub reply_ids: Vec<(String, String)>,
+    /// Thread ids whose resolve call failed after the review was submitted.
+    pub resolve_failures: Vec<String>,
+}
+
 /// What a multi-request submit had already posted when it failed. Forges
 /// without a single review object (GitLab, Bitbucket, Azure) post the summary
 /// and each inline comment separately, so a later failure leaves some of them
@@ -849,6 +859,19 @@ pub trait ForgeBackend {
         request: CreateReviewRequest<'_>,
     ) -> Result<GhCreateReviewResponse>;
 
+    /// Create the review and post `replies` to existing threads inside it, so
+    /// the whole submit notifies once.
+    fn create_review_with_replies(
+        &self,
+        _pr: &PullRequestDetails,
+        _request: CreateReviewRequest<'_>,
+        _replies: &[ThreadReplyPost],
+    ) -> Result<ReviewWithRepliesOutcome> {
+        Err(TuicrError::UnsupportedOperation(
+            "this forge cannot post thread replies".into(),
+        ))
+    }
+
     /// Whether `delete_draft_comment` works on this forge. Only a forge that
     /// stores an unpublished draft per comment, and lets its author remove one
     /// without touching anyone else's view, says yes.
@@ -1106,6 +1129,40 @@ mod branch_lookup_tests {
         ) -> Result<GhCreateReviewResponse> {
             unimplemented!()
         }
+    }
+
+    #[test]
+    fn should_not_support_replies_by_default() {
+        let backend = ListingBackend::new(vec![]);
+        let details = PullRequestDetails {
+            repository: repo(),
+            number: 1,
+            title: String::new(),
+            url: String::new(),
+            state: "OPEN".to_string(),
+            is_draft: false,
+            author: None,
+            head_ref_name: String::new(),
+            base_ref_name: String::new(),
+            head_sha: String::new(),
+            base_sha: String::new(),
+            body: String::new(),
+            updated_at: None,
+            closed: false,
+            merged_at: None,
+            diff_start_sha: None,
+        };
+        let request = CreateReviewRequest {
+            event: SubmitEvent::Comment,
+            commit_id: "abc",
+            base_commit_id: None,
+            body: "",
+            comments: &[],
+        };
+        let err = backend
+            .create_review_with_replies(&details, request, &[])
+            .unwrap_err();
+        assert!(matches!(err, TuicrError::UnsupportedOperation(_)), "{err}");
     }
 
     #[test]

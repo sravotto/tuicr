@@ -25,12 +25,17 @@ use crate::vcs::git::raw::{FileMetadata, pair_metadata_with_patch};
 use crate::vcs::git::read_git_objects_without_lazy_fetch;
 
 use super::models::{GhCompare, GhPrCommit, GhPullRequestFile, GhPullRequestSummary};
+use super::replies::{
+    add_reply_mutation, ensure_no_graphql_errors, parse_reply_comment_id, parse_review_node_id,
+    resolve_thread_mutation,
+};
 use super::review_summaries::{
     build_query as build_reviews_query, parse_graphql_page as parse_reviews_page,
 };
 use super::review_threads::{GhPageInfo, build_query, parse_graphql_page};
 use super::submit::build_review_payload;
-use crate::forge::traits::CreateReviewRequest;
+use crate::forge::submit::{SubmitEvent, ThreadReplyPost};
+use crate::forge::traits::{CreateReviewRequest, ReviewWithRepliesOutcome};
 
 const DEFAULT_GITHUB_HOST: &str = "github.com";
 /// Files per GraphQL query in `file_line_counts`. Each is one aliased
@@ -631,12 +636,162 @@ where
             .map_err(|err| map_set_draft_error(err, &pr.repository.host))?;
         Ok(None)
     }
+
+    fn create_review_with_replies(
+        &self,
+        pr: &PullRequestDetails,
+        request: CreateReviewRequest<'_>,
+        replies: &[ThreadReplyPost],
+    ) -> Result<ReviewWithRepliesOutcome> {
+        let host = &pr.repository.host;
+        let reviews_endpoint = format!(
+            "repos/{}/{}/pulls/{}/reviews",
+            pr.repository.owner, pr.repository.name, pr.number,
+        );
+
+        // Created pending (no `event`) so the replies can join it before it notifies.
+        let payload = build_review_payload(
+            request.commit_id,
+            request.body,
+            SubmitEvent::Draft,
+            request.comments,
+        );
+        let mut args = vec![
+            "api".to_string(),
+            reviews_endpoint.clone(),
+            "--method".to_string(),
+            "POST".to_string(),
+            "--input".to_string(),
+            "-".to_string(),
+        ];
+        push_hostname(&mut args, host);
+        let output = self
+            .runner
+            .run_with_stdin(&args, &serde_json::to_string(&payload)?)
+            .map_err(|err| map_create_review_error(err, host))?;
+        let mut review = parse_create_review_response(&output)?;
+        let node_id = parse_review_node_id(&output)?;
+        let review_endpoint = format!("{reviews_endpoint}/{}", review.id);
+
+        let posted = self.post_replies_and_publish(
+            pr,
+            &request,
+            replies,
+            &node_id,
+            &review_endpoint,
+            &mut review,
+        );
+        let reply_ids = match posted {
+            Ok(reply_ids) => reply_ids,
+            Err(cause) => {
+                return Err(self.roll_back_pending_review(pr, &review_endpoint, &review, cause));
+            }
+        };
+
+        let mut resolve_failures = Vec::new();
+        if request.event != SubmitEvent::Draft {
+            for reply in replies.iter().filter(|reply| reply.resolve) {
+                let mut args =
+                    graphql_args(resolve_thread_mutation(), &[("threadId", &reply.thread_id)]);
+                push_hostname(&mut args, host);
+                let resolved = self
+                    .run_gh(args, host)
+                    .and_then(|output| ensure_no_graphql_errors(&output));
+                if resolved.is_err() {
+                    resolve_failures.push(reply.thread_id.clone());
+                }
+            }
+        }
+        Ok(ReviewWithRepliesOutcome {
+            review,
+            reply_ids,
+            resolve_failures,
+        })
+    }
 }
 
 impl<R> GitHubGhBackend<R>
 where
     R: GhCommandRunner,
 {
+    /// Adds each reply to the pending review, then publishes it unless the
+    /// event is `Draft`. Updates `review.state` from the publish response.
+    fn post_replies_and_publish(
+        &self,
+        pr: &PullRequestDetails,
+        request: &CreateReviewRequest<'_>,
+        replies: &[ThreadReplyPost],
+        review_node_id: &str,
+        review_endpoint: &str,
+        review: &mut GhCreateReviewResponse,
+    ) -> Result<Vec<(String, String)>> {
+        let host = &pr.repository.host;
+        let mut reply_ids = Vec::with_capacity(replies.len());
+        for reply in replies {
+            let mut args = graphql_args(
+                add_reply_mutation(),
+                &[
+                    ("reviewId", review_node_id),
+                    ("threadId", &reply.thread_id),
+                    ("body", &reply.body),
+                ],
+            );
+            push_hostname(&mut args, host);
+            let output = self.run_gh(args, host)?;
+            reply_ids.push((reply.comment_id.clone(), parse_reply_comment_id(&output)?));
+        }
+
+        if let Some(event) = request.event.github_event() {
+            let mut args = vec![
+                "api".to_string(),
+                format!("{review_endpoint}/events"),
+                "--method".to_string(),
+                "POST".to_string(),
+                "--input".to_string(),
+                "-".to_string(),
+            ];
+            push_hostname(&mut args, host);
+            let body = serde_json::json!({ "event": event, "body": request.body });
+            let output = self
+                .runner
+                .run_with_stdin(&args, &body.to_string())
+                .map_err(|err| map_create_review_error(err, host))?;
+            // The events response carries the final state; keep the old one if absent.
+            if let Ok(published) = parse_create_review_response(&output)
+                && !published.state.is_empty()
+            {
+                review.state = published.state;
+            }
+        }
+        Ok(reply_ids)
+    }
+
+    /// Deletes the pending review after a failed step so nothing half-posted
+    /// stays on GitHub, and builds the error to surface.
+    fn roll_back_pending_review(
+        &self,
+        pr: &PullRequestDetails,
+        review_endpoint: &str,
+        review: &GhCreateReviewResponse,
+        cause: TuicrError,
+    ) -> TuicrError {
+        let host = &pr.repository.host;
+        let mut args = vec![
+            "api".to_string(),
+            review_endpoint.to_string(),
+            "--method".to_string(),
+            "DELETE".to_string(),
+        ];
+        push_hostname(&mut args, host);
+        match self.run_gh(args, host) {
+            Ok(_) => TuicrError::Forge(format!("Submit failed and was rolled back: {cause}")),
+            Err(_) => TuicrError::Forge(format!(
+                "Submit failed: {cause}. A pending review was left on GitHub; discard it at {}",
+                review.html_url
+            )),
+        }
+    }
+
     fn build_review_threads_args(
         &self,
         pr: &PullRequestDetails,
@@ -1120,6 +1275,21 @@ fn parse_create_review_response(output: &str) -> Result<GhCreateReviewResponse> 
         html_url,
         state,
     })
+}
+
+/// `gh api graphql` args with string variables passed via `-f`.
+fn graphql_args(query: &str, variables: &[(&str, &str)]) -> Vec<String> {
+    let mut args = vec![
+        "api".to_string(),
+        "graphql".to_string(),
+        "-f".to_string(),
+        format!("query={query}"),
+    ];
+    for (name, value) in variables {
+        args.push("-f".to_string());
+        args.push(format!("{name}={value}"));
+    }
+    args
 }
 
 fn malformed_target<T>(input: &str) -> Result<T> {
@@ -2784,6 +2954,257 @@ Match host github-work
         );
         assert!(err.to_string().contains("GitHub authentication failed"));
         assert!(err.to_string().contains("github.example.com"));
+    }
+
+    // create_review_with_replies tests
+
+    use crate::forge::submit::ThreadReplyPost;
+
+    /// Records every call in order and answers by endpoint or mutation name.
+    #[derive(Default)]
+    struct ReplyRunner {
+        calls: Mutex<Vec<(Vec<String>, String)>>,
+        fail_on: &'static [&'static str],
+    }
+
+    impl ReplyRunner {
+        fn failing_on(markers: &'static [&'static str]) -> Self {
+            Self {
+                fail_on: markers,
+                ..Self::default()
+            }
+        }
+
+        fn answer(&self, args: &[String], stdin: &str) -> GhCommandResult<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((args.to_vec(), stdin.to_string()));
+            let joined = args.join(" ");
+            let kind = if joined.contains("addPullRequestReviewThreadReply") {
+                "reply"
+            } else if joined.contains("resolveReviewThread") {
+                "resolve"
+            } else if joined.contains("--method DELETE") {
+                "delete"
+            } else if joined.contains("/events") {
+                "events"
+            } else {
+                "review"
+            };
+            if self.fail_on.contains(&kind) {
+                return Err(GhCommandError::Failed {
+                    status: Some(1),
+                    stderr: format!("{kind} exploded"),
+                });
+            }
+            Ok(match kind {
+                "reply" => r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"PRRC_r1"}}}}"#,
+                "resolve" => r#"{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_1"}}}}"#,
+                "events" => r#"{"id":1001,"state":"COMMENTED"}"#,
+                "delete" => "{}",
+                _ => r#"{"id":1001,"node_id":"PRR_1001","html_url":"https://github.com/agavra/tuicr/pull/125#pullrequestreview-1001","state":"PENDING"}"#,
+            }
+            .to_string())
+        }
+
+        fn kinds(&self) -> Vec<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(args, _)| {
+                    let joined = args.join(" ");
+                    for (needle, kind) in [
+                        ("addPullRequestReviewThreadReply", "reply"),
+                        ("resolveReviewThread", "resolve"),
+                        ("--method DELETE", "delete"),
+                        ("/events", "events"),
+                    ] {
+                        if joined.contains(needle) {
+                            return kind.to_string();
+                        }
+                    }
+                    "review".to_string()
+                })
+                .collect()
+        }
+    }
+
+    impl GhCommandRunner for ReplyRunner {
+        fn run(&self, args: &[String]) -> GhCommandResult<String> {
+            self.answer(args, "")
+        }
+
+        fn run_with_stdin(&self, args: &[String], stdin: &str) -> GhCommandResult<String> {
+            self.answer(args, stdin)
+        }
+    }
+
+    fn reply_post(resolve: bool) -> ThreadReplyPost {
+        ThreadReplyPost {
+            comment_id: "c1".to_string(),
+            thread_id: "PRRT_1".to_string(),
+            body: "Done.".to_string(),
+            resolve,
+        }
+    }
+
+    fn submit_replies(
+        runner: ReplyRunner,
+        event: SubmitEvent,
+        replies: &[ThreadReplyPost],
+    ) -> (
+        GitHubGhBackend<ReplyRunner>,
+        Result<crate::forge::traits::ReviewWithRepliesOutcome>,
+    ) {
+        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
+        let details = PullRequestDetails {
+            repository: repo(),
+            number: 125,
+            title: String::new(),
+            url: String::new(),
+            state: "OPEN".to_string(),
+            is_draft: false,
+            author: None,
+            head_ref_name: String::new(),
+            base_ref_name: String::new(),
+            head_sha: String::new(),
+            base_sha: String::new(),
+            body: String::new(),
+            updated_at: None,
+            closed: false,
+            merged_at: None,
+            diff_start_sha: None,
+        };
+        let request = CreateReviewRequest {
+            event,
+            commit_id: "abcdef1234567890",
+            base_commit_id: None,
+            body: "review body",
+            comments: &[],
+        };
+        let result = backend.create_review_with_replies(&details, request, replies);
+        (backend, result)
+    }
+
+    #[test]
+    fn should_post_replies_inside_one_submitted_review() {
+        let (backend, result) = submit_replies(
+            ReplyRunner::default(),
+            SubmitEvent::Comment,
+            &[reply_post(true), {
+                let mut second = reply_post(false);
+                second.comment_id = "c2".to_string();
+                second
+            }],
+        );
+        let outcome = result.unwrap();
+
+        assert_eq!(
+            backend.runner.kinds(),
+            ["review", "reply", "reply", "events", "resolve"]
+        );
+        assert_eq!(outcome.review.id, 1001);
+        assert_eq!(outcome.review.state, "COMMENTED");
+        assert_eq!(
+            outcome.reply_ids,
+            [
+                ("c1".to_string(), "PRRC_r1".to_string()),
+                ("c2".to_string(), "PRRC_r1".to_string())
+            ]
+        );
+        assert!(outcome.resolve_failures.is_empty());
+
+        let calls = backend.runner.calls.lock().unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&calls[0].1).unwrap();
+        assert!(payload.get("event").is_none());
+        let reply_args = calls[1].0.join(" ");
+        assert!(reply_args.contains("reviewId=PRR_1001"), "{reply_args}");
+        assert!(reply_args.contains("threadId=PRRT_1"), "{reply_args}");
+        assert!(reply_args.contains("body=Done."), "{reply_args}");
+        assert_eq!(
+            calls[3].0[1],
+            "repos/agavra/tuicr/pulls/125/reviews/1001/events"
+        );
+        let events: serde_json::Value = serde_json::from_str(&calls[3].1).unwrap();
+        assert_eq!(events["event"], "COMMENT");
+        assert_eq!(events["body"], "review body");
+        assert!(calls[4].0.join(" ").contains("threadId=PRRT_1"));
+    }
+
+    #[test]
+    fn should_stop_at_pending_review_for_draft() {
+        let (backend, result) = submit_replies(
+            ReplyRunner::default(),
+            SubmitEvent::Draft,
+            &[reply_post(true)],
+        );
+        let outcome = result.unwrap();
+
+        assert_eq!(backend.runner.kinds(), ["review", "reply"]);
+        assert_eq!(outcome.review.state, "PENDING");
+        assert!(outcome.resolve_failures.is_empty());
+    }
+
+    #[test]
+    fn should_delete_pending_review_when_a_reply_fails() {
+        let (backend, result) = submit_replies(
+            ReplyRunner::failing_on(&["reply"]),
+            SubmitEvent::Comment,
+            &[reply_post(false)],
+        );
+        let err = result.unwrap_err().to_string();
+
+        assert!(err.contains("Submit failed and was rolled back"), "{err}");
+        assert!(err.contains("reply exploded"), "{err}");
+        assert_eq!(backend.runner.kinds(), ["review", "reply", "delete"]);
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(calls[2].0[1], "repos/agavra/tuicr/pulls/125/reviews/1001");
+    }
+
+    #[test]
+    fn should_delete_pending_review_when_the_events_post_fails() {
+        let (backend, result) = submit_replies(
+            ReplyRunner::failing_on(&["events"]),
+            SubmitEvent::Comment,
+            &[reply_post(true)],
+        );
+        let err = result.unwrap_err().to_string();
+
+        assert!(err.contains("Submit failed and was rolled back"), "{err}");
+        assert_eq!(
+            backend.runner.kinds(),
+            ["review", "reply", "events", "delete"]
+        );
+    }
+
+    #[test]
+    fn should_report_leftover_pending_review_when_delete_fails() {
+        let (_, result) = submit_replies(
+            ReplyRunner::failing_on(&["reply", "delete"]),
+            SubmitEvent::Comment,
+            &[reply_post(false)],
+        );
+        let err = result.unwrap_err().to_string();
+
+        assert!(err.starts_with("Submit failed:"), "{err}");
+        assert!(err.contains("reply exploded"), "{err}");
+        assert!(err.contains("pullrequestreview-1001"), "{err}");
+    }
+
+    #[test]
+    fn should_collect_resolve_failures_without_failing() {
+        let (backend, result) = submit_replies(
+            ReplyRunner::failing_on(&["resolve"]),
+            SubmitEvent::Comment,
+            &[reply_post(true)],
+        );
+        let outcome = result.unwrap();
+
+        assert_eq!(outcome.resolve_failures, ["PRRT_1"]);
+        assert_eq!(outcome.reply_ids.len(), 1);
+        assert_eq!(backend.runner.kinds().last().unwrap(), "resolve");
     }
 
     // create_review tests

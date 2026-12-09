@@ -52,6 +52,16 @@ impl<'a> SubmitContext<'a> {
     }
 }
 
+/// A drafted reply to an existing review thread, posted inside the submitted review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadReplyPost {
+    /// Local `Comment::id`, echoed back in `ReviewWithRepliesOutcome::reply_ids`.
+    pub comment_id: String,
+    pub thread_id: String,
+    pub body: String,
+    pub resolve: bool,
+}
+
 /// Which forge review event a `:submit*` command corresponds to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitEvent {
