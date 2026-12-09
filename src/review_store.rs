@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 
 use crate::error::{Result, TuicrError};
-use crate::model::{ClearScope, Comment, CommentType, LineRange, LineSide, ReviewSession};
+use crate::model::{
+    ClearScope, Comment, CommentType, LineRange, LineSide, ReviewSession, ThreadReply,
+};
 use crate::persistence::manifest::{ManifestEntry, ManifestKind};
 use crate::persistence::storage;
 pub use crate::persistence::storage::DeleteOutcome;
@@ -87,6 +89,20 @@ impl ReviewStore {
                 add_comment_to_session(session, request)
             })?;
         Ok(comment)
+    }
+
+    /// Add a draft reply to a GitHub review thread and save it.
+    pub fn add_thread_reply(
+        &self,
+        session_ref: &SessionRef,
+        request: AddThreadReplyRequest,
+    ) -> Result<ThreadReply> {
+        let reviews_dir = self.reviews_dir()?;
+        let (_session, reply) =
+            storage::update_session_in_dir(session_ref.path(), &reviews_dir, |session| {
+                add_thread_reply_to_session(session, request)
+            })?;
+        Ok(reply)
     }
 
     /// Delete one comment by id from a persisted session.
@@ -277,6 +293,17 @@ pub struct AddCommentRequest {
     pub commit_id: Option<String>,
 }
 
+/// Request to draft a reply to an existing GitHub review thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddThreadReplyRequest {
+    /// GraphQL node id of the thread, as listed by `tuicr review comments`.
+    pub thread_id: String,
+    pub content: String,
+    pub author: String,
+    /// Resolve the thread once the reply is posted.
+    pub resolve_on_post: bool,
+}
+
 /// Where a new local draft comment should be attached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentTarget {
@@ -352,6 +379,42 @@ pub fn add_comment_to_session(
 
     session.updated_at = Utc::now();
     Ok(comment)
+}
+
+/// Add a draft thread reply to an in-memory PR session.
+pub fn add_thread_reply_to_session(
+    session: &mut ReviewSession,
+    request: AddThreadReplyRequest,
+) -> Result<ThreadReply> {
+    let Some(key) = &session.pr_session_key else {
+        return Err(TuicrError::InvalidInput(
+            "--reply-to needs a PR session".to_string(),
+        ));
+    };
+    let kind = key.repository.kind;
+    if !kind.supports_thread_replies() {
+        return Err(TuicrError::InvalidInput(format!(
+            "{} PRs do not support thread replies in tuicr",
+            kind.display_name()
+        )));
+    }
+    let thread_id = request.thread_id.trim();
+    if thread_id.is_empty() {
+        return Err(TuicrError::InvalidInput(
+            "--reply-to needs a thread id".to_string(),
+        ));
+    }
+    let content = request.content.trim();
+    if content.is_empty() {
+        return Err(TuicrError::InvalidInput(
+            "comment cannot be empty".to_string(),
+        ));
+    }
+
+    let reply = ThreadReply::new(thread_id, content, request.author, request.resolve_on_post);
+    session.thread_replies.push(reply.clone());
+    session.updated_at = Utc::now();
+    Ok(reply)
 }
 
 fn file_review_mut<'a>(
@@ -603,6 +666,46 @@ mod tests {
 
         let listed = store.list_sessions_for_repo(&repo).unwrap();
         assert_eq!(listed[0].comment_count, 1);
+    }
+
+    #[test]
+    fn should_reject_reply_on_gitlab_session() {
+        use crate::forge::traits::{ForgeRepository, PrSessionKey};
+
+        let temp = tempdir().unwrap();
+        let store = ReviewStore::with_reviews_dir(temp.path().join("reviews"));
+        let mut session = test_session(PathBuf::from("forge:gitlab.com/octo/demo"));
+        session.pr_session_key = Some(PrSessionKey::new(
+            ForgeRepository::gitlab("gitlab.com", "octo", "demo"),
+            1,
+            "abc1234".to_string(),
+        ));
+        let session_ref = store.save_review(&session).unwrap();
+
+        let err = store
+            .add_thread_reply(
+                &session_ref,
+                AddThreadReplyRequest {
+                    thread_id: "t1".to_string(),
+                    content: "x".to_string(),
+                    author: "agent".to_string(),
+                    resolve_on_post: false,
+                },
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, TuicrError::InvalidInput(msg)
+                if msg == "GitLab PRs do not support thread replies in tuicr"),
+            "got {err:?}"
+        );
+        assert!(
+            store
+                .get_review(&session_ref)
+                .unwrap()
+                .thread_replies
+                .is_empty()
+        );
     }
 
     #[test]

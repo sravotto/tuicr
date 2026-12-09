@@ -37,6 +37,11 @@ impl ForgeKind {
         }
     }
 
+    /// Whether `tuicr` can draft and post replies to existing review threads.
+    pub fn supports_thread_replies(self) -> bool {
+        matches!(self, ForgeKind::GitHub)
+    }
+
     /// PR list scopes this forge can query, in the order `r` steps through
     /// them in the selector's Pull Requests tab. `Open` always comes first.
     pub fn pr_list_scopes(self) -> &'static [PullRequestListScope] {

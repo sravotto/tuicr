@@ -255,6 +255,19 @@ pub enum ReviewCommand {
         #[arg(long = "target-file", value_name = "PATH")]
         file: Option<PathBuf>,
 
+        /// Draft a reply to a GitHub review thread (its node id) instead of a
+        /// new comment. PR sessions on GitHub only.
+        #[arg(
+            long = "reply-to",
+            value_name = "THREAD_ID",
+            conflicts_with_all = ["file", "line", "end_line"]
+        )]
+        reply_to: Option<String>,
+
+        /// Resolve the thread when the reply is posted. Requires --reply-to.
+        #[arg(long, requires = "reply_to")]
+        resolve: bool,
+
         /// Line number for a line or range comment. Requires --target-file.
         #[arg(long, value_name = "LINE", requires = "file")]
         line: Option<u32>,
@@ -1474,6 +1487,8 @@ mod tests {
                 line: Some(42),
                 end_line: None,
                 side: LineSideArg::Old,
+                reply_to: None,
+                resolve: false,
                 username: None,
                 content: Some("Handle the empty case".to_string()),
             })
@@ -1506,6 +1521,8 @@ mod tests {
                 line: None,
                 end_line: None,
                 side: LineSideArg::New,
+                reply_to: None,
+                resolve: false,
                 username: None,
                 content: None,
             })
@@ -1706,5 +1723,63 @@ mod tests {
         let err =
             parse_for_test(&["tuicr", "--stdin", "--file", "x.rs"]).expect_err("parse should fail");
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn should_parse_reply_to_with_resolve() {
+        let parsed = parse_for_test(&[
+            "tuicr",
+            "review",
+            "add",
+            "--session",
+            "gh:octo/demo/pr/1",
+            "--reply-to",
+            "PRRT_1",
+            "--resolve",
+            "Fixed.",
+        ])
+        .expect("parse should succeed");
+
+        let Some(ReviewCommand::Add {
+            reply_to, resolve, ..
+        }) = parsed.review_command
+        else {
+            panic!("expected review add");
+        };
+        assert_eq!(reply_to.as_deref(), Some("PRRT_1"));
+        assert!(resolve);
+    }
+
+    #[test]
+    fn should_reject_reply_to_with_target_file() {
+        let err = parse_for_test(&[
+            "tuicr",
+            "review",
+            "add",
+            "--session",
+            "gh:octo/demo/pr/1",
+            "--reply-to",
+            "PRRT_1",
+            "--target-file",
+            "README.md",
+            "x",
+        ])
+        .expect_err("--reply-to conflicts with --target-file");
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn should_reject_resolve_without_reply_to() {
+        let err = parse_for_test(&[
+            "tuicr",
+            "review",
+            "add",
+            "--session",
+            "gh:octo/demo/pr/1",
+            "--resolve",
+            "x",
+        ])
+        .expect_err("--resolve needs --reply-to");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
     }
 }

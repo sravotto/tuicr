@@ -28,10 +28,12 @@ pub mod vcs;
 pub(crate) mod word_diff;
 
 pub use error::{Result, TuicrError};
-pub use model::{Comment, CommentType, LineRange, LineSide, ReviewSession, SessionDiffSource};
+pub use model::{
+    Comment, CommentType, LineRange, LineSide, ReviewSession, SessionDiffSource, ThreadReply,
+};
 pub use review_store::{
-    AddCommentRequest, CommentTarget, ReviewStore, SessionRef, SessionSummary,
-    add_comment_to_session,
+    AddCommentRequest, AddThreadReplyRequest, CommentTarget, ReviewStore, SessionRef,
+    SessionSummary, add_comment_to_session, add_thread_reply_to_session,
 };
 
 /// Serializes test-only process environment mutations across modules.

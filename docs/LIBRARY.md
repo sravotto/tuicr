@@ -35,6 +35,31 @@ fn main() -> tuicr::Result<()> {
 }
 ```
 
+`ReviewStore::add_thread_reply` drafts a reply to a GitHub review thread in a PR session. It
+errors on local sessions and on forges other than GitHub.
+
+```rust no_run
+use tuicr::{AddThreadReplyRequest, ReviewStore};
+
+fn main() -> tuicr::Result<()> {
+    let store = ReviewStore::new();
+    let session = store
+        .resolve_pr_session("gh:octo/demo/pr/1")?
+        .expect("PR session");
+
+    store.add_thread_reply(
+        &session,
+        AddThreadReplyRequest {
+            thread_id: "PRRT_kwDOabc".into(),
+            content: "Fixed in the latest push.".into(),
+            author: "my-tool".into(),
+            resolve_on_post: true,
+        },
+    )?;
+    Ok(())
+}
+```
+
 Notes:
 
 - `list_sessions_for_repo` takes the same selector as `tuicr review --repo`: a checkout path or a
@@ -46,4 +71,4 @@ Notes:
 - `ReviewStore::with_reviews_dir` points the store at another reviews directory, which is useful
   for tests.
 
-This example is compiled as a doctest (`cargo test --doc`), so it stays in sync with the API.
+These examples are compiled as a doctest (`cargo test --doc`), so it stays in sync with the API.

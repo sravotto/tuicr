@@ -12,11 +12,13 @@ use crate::cli::{LineSideArg, ReviewCommand};
 use crate::config;
 use crate::error::{Result, TuicrError};
 use crate::model::comment::{self, CommentLifecycleState};
-use crate::model::{ClearScope, Comment, CommentType, LineRange, LineSide, ReviewSession};
+use crate::model::{
+    ClearScope, Comment, CommentType, LineRange, LineSide, ReviewSession, ThreadReply,
+};
 use crate::persistence::storage;
 use crate::review_store::{
-    AddCommentRequest, CommentTarget, RemoveReviewOutcome, ReviewPruneCriterion, ReviewStore,
-    SessionCleanup, SessionRef, SessionSummary,
+    AddCommentRequest, AddThreadReplyRequest, CommentTarget, RemoveReviewOutcome,
+    ReviewPruneCriterion, ReviewStore, SessionCleanup, SessionRef, SessionSummary,
 };
 use crate::slug::Slug;
 
@@ -37,6 +39,8 @@ fn run_with_writer(command: ReviewCommand, out: &mut impl Write) -> Result<()> {
             line,
             end_line,
             side,
+            reply_to,
+            resolve,
             username,
             content,
         } => add_comment(
@@ -49,6 +53,8 @@ fn run_with_writer(command: ReviewCommand, out: &mut impl Write) -> Result<()> {
                 line,
                 end_line,
                 side,
+                reply_to,
+                resolve,
                 username,
                 content,
             },
@@ -150,6 +156,8 @@ struct AddCommentOptions {
     line: Option<u32>,
     end_line: Option<u32>,
     side: LineSideArg,
+    reply_to: Option<String>,
+    resolve: bool,
     username: Option<String>,
     content: Option<String>,
 }
@@ -173,6 +181,20 @@ fn add_comment(
         eprintln!("{warning}");
     }
     let author = resolve_cli_author(request_parts.username, config.as_ref());
+    if let Some(reply) = request_parts.reply {
+        let reply = store.add_thread_reply(
+            &session_ref,
+            AddThreadReplyRequest {
+                thread_id: reply.thread_id,
+                content: request_parts.content,
+                author,
+                resolve_on_post: reply.resolve_on_post,
+            },
+        )?;
+        serde_json::to_writer_pretty(&mut *out, &CommentOutput::from_reply(&reply))?;
+        writeln!(out)?;
+        return Ok(());
+    }
     let comment = store.add_comment(
         &session_ref,
         AddCommentRequest {
@@ -194,6 +216,12 @@ struct AddRequestParts {
     comment_type: String,
     content: String,
     username: Option<String>,
+    reply: Option<ReplyParts>,
+}
+
+struct ReplyParts {
+    thread_id: String,
+    resolve_on_post: bool,
 }
 
 /// Resolve the author for a CLI-authored comment.
@@ -256,7 +284,10 @@ fn build_add_request_parts(options: AddCommentOptions) -> Result<AddRequestParts
     let mut end_line = options.end_line;
     let mut side = options.side;
     let mut username = options.username;
+    let mut reply_to = options.reply_to;
+    let mut resolve = options.resolve;
     let mut target = None;
+    let mut payload_has_target = false;
 
     if let Some(input) = options.input {
         let payload = parse_add_payload(&read_json_input(&input)?)?;
@@ -269,6 +300,17 @@ fn build_add_request_parts(options: AddCommentOptions) -> Result<AddRequestParts
         if payload.username.is_some() {
             username = payload.username;
         }
+        if payload.reply_to.is_some() {
+            reply_to = payload.reply_to;
+        }
+        if let Some(payload_resolve) = payload.resolve {
+            resolve = payload_resolve;
+        }
+        payload_has_target = payload.target.is_some()
+            || payload.file.is_some()
+            || payload.line.is_some()
+            || payload.start_line.is_some()
+            || payload.end_line.is_some();
         if let Some(payload_target) = payload.target {
             target = Some(payload_target.into_comment_target()?);
         } else {
@@ -292,6 +334,29 @@ fn build_add_request_parts(options: AddCommentOptions) -> Result<AddRequestParts
             "comment text is required either as COMMENT or JSON field `content`".to_string(),
         )
     })?;
+    if let Some(thread_id) = reply_to {
+        if payload_has_target || target.is_some() || file.is_some() || line.is_some() {
+            return Err(TuicrError::InvalidInput(
+                "reply_to cannot be combined with a file or line target".to_string(),
+            ));
+        }
+        if !CommentType::from_id(&comment_type).is_none() {
+            return Err(TuicrError::InvalidInput(
+                "thread replies are untyped".to_string(),
+            ));
+        }
+        return Ok(AddRequestParts {
+            target: CommentTarget::Review,
+            comment_type,
+            content,
+            username,
+            reply: Some(ReplyParts {
+                thread_id,
+                resolve_on_post: resolve,
+            }),
+        });
+    }
+
     let target = match target {
         Some(target) => target,
         None => build_comment_target(file, line, end_line, side)?,
@@ -302,6 +367,7 @@ fn build_add_request_parts(options: AddCommentOptions) -> Result<AddRequestParts
         comment_type,
         content,
         username,
+        reply: None,
     })
 }
 
@@ -342,6 +408,10 @@ struct AddCommentPayload {
     side: Option<String>,
     #[serde(default, alias = "author")]
     username: Option<String>,
+    #[serde(default)]
+    reply_to: Option<String>,
+    #[serde(default)]
+    resolve: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -665,6 +735,7 @@ fn collect_comments(session: &ReviewSession) -> Vec<CommentOutput> {
         }
     }
 
+    comments.extend(session.thread_replies.iter().map(CommentOutput::from_reply));
     comments
 }
 
@@ -760,7 +831,12 @@ impl From<SessionCleanup> for SessionCleanupOutput {
 #[derive(Debug, Serialize)]
 struct CommentOutput {
     id: String,
-    location: String,
+    kind: &'static str,
+    location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolve_on_post: Option<bool>,
     path: Option<String>,
     start_line: Option<u32>,
     end_line: Option<u32>,
@@ -800,6 +876,17 @@ impl CommentOutput {
         )
     }
 
+    fn from_reply(reply: &ThreadReply) -> Self {
+        let comment = &reply.comment;
+        Self {
+            kind: "thread_reply",
+            location: None,
+            thread_id: Some(reply.thread_id.clone()),
+            resolve_on_post: Some(reply.resolve_on_post),
+            ..Self::from_parts(String::new(), None, None, None, None, comment)
+        }
+    }
+
     fn from_parts(
         location: String,
         path: Option<String>,
@@ -810,7 +897,10 @@ impl CommentOutput {
     ) -> Self {
         Self {
             id: comment.id.clone(),
-            location,
+            kind: "comment",
+            location: Some(location),
+            thread_id: None,
+            resolve_on_post: None,
             path,
             start_line,
             end_line,
@@ -892,6 +982,8 @@ mod tests {
             line: None,
             end_line: None,
             side: LineSideArg::New,
+            reply_to: None,
+            resolve: false,
             username: None,
             content: None,
         })
@@ -921,6 +1013,8 @@ mod tests {
             line: None,
             end_line: None,
             side: LineSideArg::New,
+            reply_to: None,
+            resolve: false,
             username: None,
             content: None,
         })
@@ -1074,7 +1168,7 @@ mod tests {
         let comments = collect_comments(&loaded);
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].id, comment.id);
-        assert_eq!(comments[0].location, "src/main.rs:42");
+        assert_eq!(comments[0].location.as_deref(), Some("src/main.rs:42"));
         assert_eq!(comments[0].comment_type, "issue");
         assert_eq!(comments[0].author, "review-agent");
 
@@ -1262,6 +1356,144 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(value["author"], "review-agent");
+    }
+
+    fn reply_options(input: Option<&str>) -> AddCommentOptions {
+        AddCommentOptions {
+            input: input.map(str::to_string),
+            comment_type: "none".to_string(),
+            file: None,
+            line: None,
+            end_line: None,
+            side: LineSideArg::New,
+            reply_to: None,
+            resolve: false,
+            username: None,
+            content: None,
+        }
+    }
+
+    fn github_pr_session() -> ReviewSession {
+        use crate::forge::traits::{ForgeRepository, PrSessionKey};
+
+        let mut session = ReviewSession::new(
+            PathBuf::from("forge:github.com/octo/demo"),
+            "abc1234".to_string(),
+            Some("main".to_string()),
+            SessionDiffSource::PullRequest,
+        );
+        session.pr_session_key = Some(PrSessionKey::new(
+            ForgeRepository::github("github.com", "octo", "demo"),
+            1,
+            "abc1234".to_string(),
+        ));
+        session
+    }
+
+    fn reply_request(content: &str) -> AddThreadReplyRequest {
+        AddThreadReplyRequest {
+            thread_id: "PRRT_1".to_string(),
+            content: content.to_string(),
+            author: "agent".to_string(),
+            resolve_on_post: false,
+        }
+    }
+
+    #[test]
+    fn should_build_reply_from_json_payload() {
+        let parts = build_add_request_parts(reply_options(Some(
+            r#"{"reply_to":"PRRT_1","resolve":true,"content":"x"}"#,
+        )))
+        .unwrap();
+
+        let reply = parts.reply.expect("reply parts");
+        assert_eq!(reply.thread_id, "PRRT_1");
+        assert!(reply.resolve_on_post);
+        assert_eq!(parts.content, "x");
+    }
+
+    #[test]
+    fn should_reject_reply_combined_with_target() {
+        let err = build_add_request_parts(reply_options(Some(
+            r#"{"reply_to":"PRRT_1","file":"a.rs","content":"x"}"#,
+        )))
+        .err()
+        .expect("reply with a file target must fail");
+        assert!(matches!(&err, TuicrError::InvalidInput(msg)
+            if msg == "reply_to cannot be combined with a file or line target"));
+    }
+
+    #[test]
+    fn should_reject_typed_reply() {
+        let mut options = reply_options(None);
+        options.reply_to = Some("PRRT_1".to_string());
+        options.comment_type = "issue".to_string();
+        options.content = Some("x".to_string());
+
+        let err = build_add_request_parts(options)
+            .err()
+            .expect("typed reply must fail");
+        assert!(matches!(&err, TuicrError::InvalidInput(msg)
+            if msg == "thread replies are untyped"));
+    }
+
+    #[test]
+    fn should_reject_reply_on_local_session() {
+        let temp = tempdir().unwrap();
+        let store = ReviewStore::with_reviews_dir(temp.path().join("reviews"));
+        let session_ref = store
+            .save_review(&test_session(PathBuf::from("/repo")))
+            .unwrap();
+
+        let err = store
+            .add_thread_reply(&session_ref, reply_request("x"))
+            .unwrap_err();
+
+        assert!(matches!(&err, TuicrError::InvalidInput(msg)
+            if msg == "--reply-to needs a PR session"));
+    }
+
+    #[test]
+    fn should_list_reply_with_kind_and_null_location() {
+        let temp = tempdir().unwrap();
+        let store = ReviewStore::with_reviews_dir(temp.path().join("reviews"));
+        let session_ref = store.save_review(&github_pr_session()).unwrap();
+        store
+            .add_thread_reply(&session_ref, reply_request("Fixed."))
+            .unwrap();
+
+        let loaded = store.get_review(&session_ref).unwrap();
+        let value = serde_json::to_value(collect_comments(&loaded)).unwrap();
+
+        assert_eq!(value[0]["kind"], "thread_reply");
+        assert_eq!(value[0]["thread_id"], "PRRT_1");
+        assert_eq!(value[0]["resolve_on_post"], false);
+        assert!(value[0]["location"].is_null());
+        assert_eq!(value[0]["author"], "agent");
+    }
+
+    #[test]
+    fn should_delete_reply_by_id() {
+        let temp = tempdir().unwrap();
+        let store = ReviewStore::with_reviews_dir(temp.path().join("reviews"));
+        let session_ref = store.save_review(&github_pr_session()).unwrap();
+        let reply = store
+            .add_thread_reply(&session_ref, reply_request("Fixed."))
+            .unwrap();
+
+        assert!(
+            store
+                .delete_comment(&session_ref, &reply.comment.id)
+                .unwrap()
+        );
+
+        assert!(
+            store
+                .get_review(&session_ref)
+                .unwrap()
+                .thread_replies
+                .is_empty()
+        );
     }
 
     #[test]

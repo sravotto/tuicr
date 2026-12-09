@@ -192,6 +192,24 @@ Target flags:
 - use `--username <name>` to identify the comment author; otherwise tuicr uses
   the configured `username` or `"user"`
 
+## Reply to GitHub threads
+
+On a GitHub PR session, `--reply-to <THREAD_ID>` drafts a reply to an existing
+review thread instead of a new comment. tuicr posts it on `:submit`; the reply
+shows in the TUI under its thread.
+
+```bash
+tuicr review add --session gh:octo/demo/pr/1 \
+  --reply-to PRRT_kwDOabc --resolve --username "my-agent" \
+  "Fixed in the latest push."
+```
+
+- `--resolve` also resolves the thread once the reply is posted.
+- `--reply-to` cannot be combined with `--target-file`, `--line`, or
+  `--end-line`, and replies are untyped, so `--type` must stay `none`.
+- Local sessions and non-GitHub PR sessions are refused.
+- `delete`, `clearc`, and `clear` cover replies like any other draft.
+
 ## Delete and clear comments
 
 Delete one comment by id:
@@ -251,6 +269,9 @@ Flat JSON fields:
 - `side`: `old` or `new`, defaults to `new`
 - `username` or `author`: comment author; uses the same fallback as
   `--username`
+- `reply_to`: GitHub thread id; drafts a thread reply (see above). Cannot be
+  combined with `file`, `line`, `start_line`, `end_line`, or `target`.
+- `resolve`: with `reply_to`, resolve the thread when the reply is posted
 
 Nested targets are also accepted:
 
@@ -325,6 +346,7 @@ PR slug:
 [
   {
     "id": "79c9b3e1-0a7a-4efe-9d43-f7085d7c1a82",
+    "kind": "comment",
     "location": "src/main.rs:42",
     "path": "src/main.rs",
     "start_line": 42,
@@ -337,6 +359,29 @@ PR slug:
     "content": "Handle the empty case here."
   }
 ]
+```
+
+`kind` is `"comment"` for ordinary drafts and `"thread_reply"` for replies.
+Replies are listed after the file comments, with `location` and the line
+fields `null`, plus `thread_id` and `resolve_on_post`:
+
+```json
+{
+  "id": "5b0e2c1d-6f43-4c0e-9a57-0d1f3b8a2e44",
+  "kind": "thread_reply",
+  "location": null,
+  "thread_id": "PRRT_kwDOabc",
+  "resolve_on_post": true,
+  "path": null,
+  "start_line": null,
+  "end_line": null,
+  "side": null,
+  "comment_type": "none",
+  "author": "my-agent",
+  "lifecycle_state": "local_draft",
+  "created_at": "2026-05-22T17:25:00.123456+00:00",
+  "content": "Fixed in the latest push."
+}
 ```
 
 `add` returns the new comment as a single object with the same fields as one
