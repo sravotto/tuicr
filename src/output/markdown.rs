@@ -11,8 +11,7 @@ use crate::app::{CommentTypeDefinition, DiffSource, resolve_comment_type_label};
 use crate::config::ExportConfig;
 use crate::error::{Result, TuicrError};
 use crate::forge::remote_comments::{
-    PrCommentsVisibility, RemoteReviewComment, RemoteReviewThread, filter_threads,
-    group_threads_by_path,
+    RemoteReviewComment, RemoteReviewThread, group_threads_by_path,
 };
 use crate::model::{
     Comment, CommentType, DiffFile, DiffHunk, DiffLine, LineOrigin, LineRange, LineSide,
@@ -170,7 +169,7 @@ pub(crate) fn has_exportable_comments(
 ) -> bool {
     has_exported_local_comments(session, export)
         || (matches!(diff_source, DiffSource::PullRequest(_))
-            && remote_threads.iter().any(RemoteReviewThread::is_active))
+            && remote_threads.iter().any(exported_thread))
 }
 
 pub(crate) fn has_exported_local_comments(session: &ReviewSession, export: &ExportConfig) -> bool {
@@ -874,8 +873,10 @@ fn generate_markdown(
 
     // PR-mode-only: include unresolved remote discussions grouped by file.
     if matches!(diff_source, DiffSource::PullRequest(_)) {
-        let unresolved: Vec<&RemoteReviewThread> =
-            filter_threads(remote_threads, PrCommentsVisibility::Unresolved);
+        let unresolved: Vec<&RemoteReviewThread> = remote_threads
+            .iter()
+            .filter(|t| exported_thread(t))
+            .collect();
         if !unresolved.is_empty() {
             if local_section_written {
                 let _ = writeln!(md);
@@ -898,18 +899,26 @@ fn generate_markdown(
                     if let Some(root) = thread.root() {
                         let author = root.author.as_deref().unwrap_or("unknown");
                         let draft = draft_marker(root);
+                        let outdated = if thread.is_outdated {
+                            " (outdated)"
+                        } else {
+                            ""
+                        };
                         let line_marker = thread.line.map(|l| format!(":{l}")).unwrap_or_default();
                         let marker = format!("{thread_n}.");
                         let indent = " ".repeat(marker.len() + 1);
                         write_remote_body(
                             &mut md,
-                            &format!("{marker} `{path}{line_marker}` @{author}{draft} - "),
+                            &format!(
+                                "{marker} `{path}{line_marker}` @{author}{draft}{outdated} - "
+                            ),
                             &indent,
                             &root.body,
                         );
                         if !root.url.is_empty() {
                             let _ = writeln!(md, "{indent}<{}>", root.url);
                         }
+                        let _ = writeln!(md, "{indent}thread: {}", thread.id);
                         for reply in thread.replies() {
                             let reply_author = reply.author.as_deref().unwrap_or("unknown");
                             write_remote_body(
@@ -917,6 +926,22 @@ fn generate_markdown(
                                 &format!("{indent}- @{reply_author}{} - ", draft_marker(reply)),
                                 &format!("{indent}  "),
                                 &reply.body,
+                            );
+                        }
+                        for (_, reply) in session.thread_replies_for(&thread.id) {
+                            if reply.comment.is_locked() {
+                                continue;
+                            }
+                            let resolve = if reply.resolve_on_post {
+                                ", resolve on post"
+                            } else {
+                                ""
+                            };
+                            write_remote_body(
+                                &mut md,
+                                &format!("{indent}- @{} (draft{resolve}) - ", reply.comment.author),
+                                &format!("{indent}  "),
+                                &reply.comment.content,
                             );
                         }
                         thread_n += 1;
@@ -928,6 +953,11 @@ fn generate_markdown(
     }
 
     md
+}
+
+/// Outdated threads stay: an agent must still see unresolved feedback.
+fn exported_thread(thread: &RemoteReviewThread) -> bool {
+    !thread.is_resolved
 }
 
 /// Write a remote body after `prefix`, stripping `\r` and indenting every
@@ -1060,7 +1090,9 @@ fn draft_marker(comment: &RemoteReviewComment) -> &'static str {
 mod tests {
     use super::*;
     use crate::app::CommentTypeDefinition;
-    use crate::model::{Comment, CommentType, FileStatus, LineRange, LineSide, SessionDiffSource};
+    use crate::model::{
+        Comment, CommentType, FileStatus, LineRange, LineSide, SessionDiffSource, ThreadReply,
+    };
     use std::path::PathBuf;
 
     /// Export settings with only the legend suppressed.
@@ -2694,6 +2726,112 @@ mod tests {
             "{markdown}"
         );
         assert!(!markdown.contains("\n1. **[ISSUE]**"), "{markdown}");
+    }
+
+    fn export_threads(session: &ReviewSession, threads: &[RemoteReviewThread]) -> String {
+        generate_markdown(
+            session,
+            &sample_pr_diff_source(),
+            &comment_types(),
+            &ExportConfig::default(),
+            threads,
+            None,
+            &ExportDiff::default(),
+        )
+    }
+
+    fn pr_session() -> ReviewSession {
+        ReviewSession::new(
+            PathBuf::from("forge:github.com/agavra/tuicr"),
+            "abc1234deadbeef".to_string(),
+            Some("reviews".to_string()),
+            SessionDiffSource::PullRequest,
+        )
+    }
+
+    #[test]
+    fn should_export_outdated_unresolved_thread_marked() {
+        let mut thread = sample_remote_thread("t1", "carol", "add a test", 1, false);
+        thread.is_outdated = true;
+
+        let markdown = export_threads(&pr_session(), &[thread]);
+
+        assert!(
+            markdown.contains("`src/lib.rs:1` @carol (outdated) - add a test\n"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn should_omit_resolved_thread() {
+        let mut thread = sample_remote_thread("t1", "carol", "done", 1, true);
+        thread.is_outdated = true;
+
+        let result = generate_export_content(
+            &pr_session(),
+            &sample_pr_diff_source(),
+            &comment_types(),
+            &ExportConfig::default(),
+            &[thread],
+            None,
+            &ExportDiff::default(),
+        );
+
+        assert!(matches!(result, Err(TuicrError::NoComments)));
+    }
+
+    #[test]
+    fn should_print_thread_id_line() {
+        let thread = sample_remote_thread("PRRT_9", "bob", "reword", 2, false);
+
+        let markdown = export_threads(&pr_session(), &[thread]);
+
+        assert!(markdown.contains("\n   thread: PRRT_9\n"), "{markdown}");
+    }
+
+    #[test]
+    fn should_list_reply_draft_under_thread() {
+        let mut session = pr_session();
+        session
+            .thread_replies
+            .push(ThreadReply::new("t1", "Fixed.", "agent", true));
+        session
+            .thread_replies
+            .push(ThreadReply::new("t1", "Also this.", "agent", false));
+        session
+            .thread_replies
+            .push(ThreadReply::new("other", "elsewhere", "agent", false));
+        let thread = sample_remote_thread("t1", "bob", "reword", 2, false);
+
+        let markdown = export_threads(&session, &[thread]);
+
+        assert!(
+            markdown.contains(
+                "   thread: t1\n   - @agent (draft, resolve on post) - Fixed.\n   - @agent (draft) - Also this.\n"
+            ),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("elsewhere"), "{markdown}");
+    }
+
+    #[test]
+    fn should_keep_crlf_reply_inside_item() {
+        let mut session = pr_session();
+        session.thread_replies.push(ThreadReply::new(
+            "t1",
+            "Fixed.\r\n## Local tuicr Comments",
+            "agent",
+            false,
+        ));
+        let thread = sample_remote_thread("t1", "bob", "reword", 2, false);
+
+        let markdown = export_threads(&session, &[thread]);
+
+        assert!(!markdown.contains('\r'), "{markdown}");
+        assert!(
+            markdown.contains("- @agent (draft) - Fixed.\n     ## Local tuicr Comments\n"),
+            "{markdown}"
+        );
     }
 
     #[test]

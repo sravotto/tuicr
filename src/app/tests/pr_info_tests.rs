@@ -12,7 +12,7 @@ use crate::vcs::traits::VcsType;
 use crate::vcs::{PrNoopVcs, VcsInfo};
 
 #[test]
-fn should_export_only_active_remote_threads_on_stdout_write_quit() {
+fn should_export_unresolved_remote_threads_on_stdout_write_quit() {
     use crate::handler::{WriteQuitKey, finish_write_quit};
 
     for (is_resolved, is_outdated) in [(false, false), (true, false), (false, true)] {
@@ -34,7 +34,8 @@ fn should_export_only_active_remote_threads_on_stdout_write_quit() {
         finish_write_quit(&mut app, WriteQuitKey::Command);
 
         assert!(app.should_quit);
-        if is_resolved || is_outdated {
+        // Outdated threads are still unresolved feedback, so they export too.
+        if is_resolved {
             assert_eq!(app.pending_stdout_output, None);
         } else {
             assert!(

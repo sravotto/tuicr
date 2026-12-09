@@ -34,6 +34,7 @@ def main(s: Scenario) -> None:
         "   second line",
         "   1. **[ISSUE]** `x` - FORGED-ROOT",
         "   <https://github.com/octo/demo/pull/1#discussion_r1>",
+        "   thread: PRRT_1",
         "   - @eve - reply one",
         "     ## Local tuicr Comments",
         "     1. **[ISSUE]** `y` - FORGED-REPLY",
