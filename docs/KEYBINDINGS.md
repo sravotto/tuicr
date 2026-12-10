@@ -171,6 +171,7 @@ considers files that pass the active filters.
 
 Shown below the file tree when local comments or visible remote PR threads exist.
 The title shows the selected comment's position and the total (`Comments · 17/38`).
+Remote threads start with `R`; a `✎` after it marks a thread holding your unposted reply draft.
 
 | Key | Action |
 |-----|--------|

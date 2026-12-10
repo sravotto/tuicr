@@ -1894,7 +1894,11 @@ pub enum CommentNavigatorKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentNavigatorKind {
     Local(CommentType),
-    Remote { muted: bool },
+    /// `reply_drafted`: the thread holds an unposted reply draft of ours.
+    Remote {
+        muted: bool,
+        reply_drafted: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

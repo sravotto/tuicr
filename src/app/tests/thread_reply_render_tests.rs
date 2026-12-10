@@ -168,3 +168,33 @@ fn should_list_unplaced_reply_for_missing_thread() {
     );
     assert_eq!(app.total_lines(), app.line_annotations.len());
 }
+
+#[test]
+fn should_flag_navigator_row_of_thread_with_reply_draft() {
+    // given two threads, a draft on T1 and only a posted reply on T2
+    let mut app = app_with(vec![file("a.rs", 5)]);
+    app.forge_review_threads = vec![
+        thread("T1", "a.rs", Some(2), false),
+        thread("T2", "a.rs", Some(4), false),
+    ];
+    app.session
+        .thread_replies
+        .push(ThreadReply::new("T1", "draft", "agent", false));
+    let mut posted = ThreadReply::new("T2", "sent", "agent", false);
+    posted.comment.lifecycle_state = CommentLifecycleState::Submitted;
+    app.session.thread_replies.push(posted);
+
+    // when
+    app.rebuild_annotations();
+    let flags: Vec<_> = app
+        .build_comment_navigator_items()
+        .into_iter()
+        .filter_map(|item| match item.kind {
+            CommentNavigatorKind::Remote { reply_drafted, .. } => Some((item.line, reply_drafted)),
+            _ => None,
+        })
+        .collect();
+
+    // then only the thread with an unposted draft is flagged
+    assert_eq!(flags, vec![(Some(2), true), (Some(4), false)]);
+}

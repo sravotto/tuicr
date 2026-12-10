@@ -87,7 +87,7 @@ fn render_comment_row(app: &App, item: &CommentNavigatorItem) -> Line<'static> {
                 styles::comment_type_style(&app.theme, app.comment_type_color(comment_type)),
             )
         }
-        CommentNavigatorKind::Remote { muted } => {
+        CommentNavigatorKind::Remote { muted, .. } => {
             let style = if *muted {
                 styles::dim_style(&app.theme)
             } else {
@@ -108,7 +108,19 @@ fn render_comment_row(app: &App, item: &CommentNavigatorItem) -> Line<'static> {
         .and_then(|author| styles::author_accent(&app.username, author));
 
     let mut spans = vec![Span::styled(marker, marker_style), Span::raw(" ")];
-    if let Some(color) = author_accent {
+    if matches!(
+        item.kind,
+        CommentNavigatorKind::Remote {
+            reply_drafted: true,
+            ..
+        }
+    ) {
+        // Replaces the author dot: the row's news is our unposted reply.
+        spans.push(Span::styled(
+            "✎ ".to_string(),
+            styles::comment_border_style(&app.theme, app.theme.fg_secondary),
+        ));
+    } else if let Some(color) = author_accent {
         spans.push(Span::styled(
             "● ".to_string(),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -234,6 +246,36 @@ mod tests {
         }
         app.rebuild_annotations();
         app
+    }
+
+    fn remote_row(app: &App, reply_drafted: bool) -> String {
+        let item = crate::app::CommentNavigatorItem {
+            key: crate::app::CommentNavigatorKey::Remote { thread_idx: 0 },
+            kind: crate::app::CommentNavigatorKind::Remote {
+                muted: false,
+                reply_drafted,
+            },
+            target_annotation: 0,
+            path: Some("a.rs".to_string()),
+            line: Some(2),
+            side: None,
+            author: Some("bob".to_string()),
+        };
+        super::render_comment_row(app, &item)
+            .spans
+            .iter()
+            .map(|span| span.content.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn should_mark_thread_with_reply_draft_with_a_pencil() {
+        // given
+        let app = app_with_file_comments(&["a.rs"]);
+
+        // then the pencil takes the author dot's place
+        assert_eq!(remote_row(&app, true), "R ✎ a.rs:2");
+        assert_eq!(remote_row(&app, false), "R ● a.rs:2");
     }
 
     #[test]

@@ -241,9 +241,16 @@ impl App {
                     crate::forge::remote_comments::RemoteCommentSide::Left => LineSide::Old,
                 };
                 let author = thread.root().and_then(|c| c.author.clone());
+                let reply_drafted = self
+                    .session
+                    .thread_replies_for(&thread.id)
+                    .any(|(_, reply)| !reply.comment.is_locked());
                 Some(CommentNavigatorItem {
                     key: CommentNavigatorKey::Remote { thread_idx },
-                    kind: CommentNavigatorKind::Remote { muted },
+                    kind: CommentNavigatorKind::Remote {
+                        muted,
+                        reply_drafted,
+                    },
                     target_annotation,
                     path: Some(thread.path.clone()),
                     line: thread.line,
@@ -255,7 +262,10 @@ impl App {
                 let summary = self.forge_review_summaries.get(summary_idx)?;
                 Some(CommentNavigatorItem {
                     key: CommentNavigatorKey::RemoteReview { summary_idx },
-                    kind: CommentNavigatorKind::Remote { muted: false },
+                    kind: CommentNavigatorKind::Remote {
+                        muted: false,
+                        reply_drafted: false,
+                    },
                     target_annotation,
                     path: None,
                     line: None,
